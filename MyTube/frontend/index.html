@@ -12,7 +12,7 @@
   <meta name="description" content="Personal YouTube Subscription Feed & Streaming Engine">
   <link rel="manifest" href="/manifest.json">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <link rel="stylesheet" href="/css/style.css?v=34">
+  <link rel="stylesheet" href="/css/style.css?v=35">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23ff0000'><path d='M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z'/></svg>">
 </head>
 <body>
@@ -198,6 +198,17 @@
             <!-- Custom Subtitle Overlay -->
             <div class="player-subtitle-overlay" id="player-subtitle-overlay"></div>
 
+            <!-- Shadow boost filter: gamma lift on dark tones; exponent is set from player.js -->
+            <svg width="0" height="0" style="position: absolute;" aria-hidden="true" focusable="false">
+              <filter id="shadow-boost-filter" color-interpolation-filters="sRGB">
+                <feComponentTransfer>
+                  <feFuncR type="gamma" amplitude="1" exponent="1" offset="0"/>
+                  <feFuncG type="gamma" amplitude="1" exponent="1" offset="0"/>
+                  <feFuncB type="gamma" amplitude="1" exponent="1" offset="0"/>
+                </feComponentTransfer>
+              </filter>
+            </svg>
+
             <!-- HTML5 Video Element -->
             <video id="video-player" playsinline webkit-playsinline x-webkit-airplay="allow" preload="auto" controlslist="nodownload noplaybackrate nofullscreen" oncontextmenu="return false;"></video>
 
@@ -236,6 +247,10 @@
                     <button class="btn-icon" id="player-speed-btn" title="Playback Speed">
                       <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.28-10.43zM10.59 15.41a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z"/></svg>
                     </button>
+                    <!-- Shadow boost button (lifts dark detail in bright surroundings) -->
+                    <button class="btn-icon" id="player-shadow-btn" title="Shadow Boost (dark details)">
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 15.31L23.31 12 20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69zM12 18V6c3.31 0 6 2.69 6 6s-2.69 6-6 6z"/></svg>
+                    </button>
                     <!-- External Display / AirPlay / Cast button (auto-shown when available) -->
                     <button class="btn-icon" id="player-cast-btn" title="AirPlay / External Display" style="display: none;">
                       <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M6 22h12l-6-6-6 6zM21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h4v-2H3V5h18v12h-4v2h4c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z"/></svg>
@@ -258,6 +273,12 @@
                 <div class="menu-item" data-speed="1.5">1.5x</div>
                 <div class="menu-item" data-speed="1.75">1.75x</div>
                 <div class="menu-item" data-speed="2.0">2.0x</div>
+              </div>
+              <div class="dropdown-menu" id="shadow-menu">
+                <div class="menu-item selected" data-level="off">Off</div>
+                <div class="menu-item" data-level="low">Low</div>
+                <div class="menu-item" data-level="medium">Medium</div>
+                <div class="menu-item" data-level="high">High</div>
               </div>
             </div>
           </div>
@@ -381,6 +402,9 @@
     <button type="button" class="music-icon-btn" id="music-mini-next" aria-label="Next track">
       <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
     </button>
+    <button type="button" class="music-icon-btn music-mini-close" id="music-mini-close" aria-label="Close music player">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 11.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+    </button>
   </div>
 
   <!-- Music now-playing screen -->
@@ -499,9 +523,9 @@
   <script src="/js/marked.umd.js"></script>
   <script src="/js/purify.min.js"></script>
   <script src="/js/api.js?v=20"></script>
-  <script src="/js/player.js?v=20"></script>
-  <script src="/js/music-player.js?v=9"></script>
-  <script src="/js/app.js?v=35"></script>
+  <script src="/js/player.js?v=21"></script>
+  <script src="/js/music-player.js?v=10"></script>
+  <script src="/js/app.js?v=37"></script>
   <script>
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').catch(console.warn);

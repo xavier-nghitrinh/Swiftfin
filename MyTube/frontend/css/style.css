@@ -1359,6 +1359,10 @@ video {
   font-weight: 600;
 }
 
+#player-shadow-btn.active {
+  color: var(--accent-blue);
+}
+
 /* Watch Video Details Below Player */
 .watch-details {
   margin-top: 14px;
@@ -1661,11 +1665,8 @@ video {
     background: var(--bg-primary);
   }
 
-  /* On mobile watch view: sticky top 16:9 player */
+  /* On mobile watch view: full-bleed 16:9 player that scrolls with the page */
   .watch-primary .player-container {
-    position: sticky;
-    top: calc(56px + env(safe-area-inset-top, 0px));
-    z-index: 90;
     border-radius: 0;
     margin: -12px -12px 12px -12px;
     width: calc(100% + 24px);
@@ -2773,6 +2774,10 @@ video {
 .music-mini .music-art {
   width: 44px;
   height: 44px;
+}
+
+.music-mini-close {
+  flex-shrink: 0;
 }
 
 .music-mini-text {

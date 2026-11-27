@@ -6,6 +6,7 @@
  *  - Multiple audio streams selector with real language names from .info.json
  *  - Custom WebVTT subtitle parser & single clean overlay renderer (no double subtitles)
  *  - Playback speed & Hold-to-speed x1.8 with badge
+ *  - Shadow boost (SVG gamma filter) to reveal dark detail in bright surroundings
  *  - Unified touch tap behavior on Android & iPhone (tap to show/hide controls, center button to play/pause)
  *  - Background playback on lockscreen (MediaSession API)
  *  - Auto-mark watched sync (< 30s remaining)
@@ -27,6 +28,7 @@ const Player = {
   audioBtn: null,
   subBtn: null,
   speedBtn: null,
+  shadowBtn: null,
   castBtn: null,
   fullscreenBtn: null,
   fullscreenIcon: null,
@@ -34,6 +36,7 @@ const Player = {
   audioMenu: null,
   subMenu: null,
   speedMenu: null,
+  shadowMenu: null,
 
   // State
   isActive: false,
@@ -55,6 +58,9 @@ const Player = {
   subtitleOffset: 0,
   subtitleFontScale: 1.2,
   basePlaybackRate: 1.0,
+  shadowBoostExponents: { off: 1, low: 0.8, medium: 0.65, high: 0.5 },
+  shadowBoostLevel: 'off',
+  shadowBoostStorageKey: 'mytube.player.shadowBoost',
   isHoldingSpeed: false,
   justFinishedHold: false,
   isHoveringControls: false,
@@ -105,6 +111,12 @@ const Player = {
     this.audioMenu = document.getElementById('audio-menu');
     this.subMenu = document.getElementById('sub-menu');
     this.speedMenu = document.getElementById('speed-menu');
+    this.shadowBtn = document.getElementById('player-shadow-btn');
+    this.shadowMenu = document.getElementById('shadow-menu');
+
+    let savedShadowBoost = null;
+    try { savedShadowBoost = localStorage.getItem(this.shadowBoostStorageKey); } catch (e) {}
+    this.setShadowBoost(savedShadowBoost, false);
 
     this.applySubtitleFontScale();
     this.bindEvents();
@@ -276,6 +288,19 @@ const Player = {
         e.stopPropagation();
         const speed = parseFloat(item.dataset.speed);
         this.setSpeed(speed);
+        this.closeAllDropdowns();
+      });
+    });
+
+    this.shadowBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleDropdown(this.shadowMenu, e.currentTarget);
+    });
+
+    this.shadowMenu.querySelectorAll('.menu-item').forEach((item) => {
+      item.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.setShadowBoost(item.dataset.level);
         this.closeAllDropdowns();
       });
     });
@@ -1384,6 +1409,28 @@ const Player = {
     });
   },
 
+  setShadowBoost(level, persist = true) {
+    const resolved = Object.prototype.hasOwnProperty.call(this.shadowBoostExponents, level) ? level : 'off';
+    const exponent = this.shadowBoostExponents[resolved];
+    this.shadowBoostLevel = resolved;
+    const filter = document.getElementById('shadow-boost-filter');
+    if (filter) {
+      filter.querySelectorAll('feFuncR, feFuncG, feFuncB').forEach((fn) => fn.setAttribute('exponent', String(exponent)));
+    }
+    if (this.video) {
+      this.video.style.filter = resolved === 'off' ? '' : 'url(#shadow-boost-filter)';
+    }
+    if (this.shadowBtn) this.shadowBtn.classList.toggle('active', resolved !== 'off');
+    if (this.shadowMenu) {
+      this.shadowMenu.querySelectorAll('.menu-item').forEach((item) => {
+        item.classList.toggle('selected', item.dataset.level === resolved);
+      });
+    }
+    if (persist) {
+      try { localStorage.setItem(this.shadowBoostStorageKey, resolved); } catch (e) {}
+    }
+  },
+
   isFullscreen() {
     return Boolean(document.fullscreenElement || document.webkitFullscreenElement || this.isPseudoFs);
   },
@@ -1490,7 +1537,8 @@ const Player = {
       (this.qualityMenu && this.qualityMenu.classList.contains('active')) ||
       this.audioMenu.classList.contains('active') ||
       this.subMenu.classList.contains('active') ||
-      this.speedMenu.classList.contains('active')
+      this.speedMenu.classList.contains('active') ||
+      (this.shadowMenu && this.shadowMenu.classList.contains('active'))
     );
   },
 
@@ -1539,6 +1587,7 @@ const Player = {
     this.audioMenu.classList.remove('active');
     this.subMenu.classList.remove('active');
     this.speedMenu.classList.remove('active');
+    if (this.shadowMenu) this.shadowMenu.classList.remove('active');
     if (this.container) this.container.classList.remove('dropdown-open');
   },
 

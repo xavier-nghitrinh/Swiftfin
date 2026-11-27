@@ -55,6 +55,7 @@ const MusicPlayer = {
     document.getElementById('music-mini-prev').addEventListener('click', () => this.previous());
     document.getElementById('music-mini-toggle').addEventListener('click', () => this.togglePlay());
     document.getElementById('music-mini-next').addEventListener('click', () => this.next());
+    document.getElementById('music-mini-close').addEventListener('click', () => this.stop());
 
     const miniProgress = document.getElementById('music-mini-progress');
     miniProgress.addEventListener('pointerdown', (event) => this.startProgressDrag(event));

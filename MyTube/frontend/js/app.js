@@ -4,6 +4,12 @@
  * local cached thumbnails, and mobile swipe navigation.
  */
 
+// Must match channel_name_key in backend/feed_service.py.
+function channelNameKey(name) {
+  const stripped = (name || '').normalize('NFKD').replace(/\p{M}/gu, '');
+  return stripped.replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
+}
+
 const App = {
   currentRoute: 'home',
   previousRouteHash: '#home',
@@ -11,7 +17,8 @@ const App = {
   currentChannelId: null,
   scraperChannels: [],
   unconfiguredChannels: [], // MyTube channels with no channels.json entry; shown so their config can be added
-  mytubeChannelsByName: new Map(), // MyTube channels keyed by lowercase name, to match channels.json entries
+  mytubeChannelsByName: new Map(), // MyTube channels keyed by channelNameKey, to match channels.json entries
+  musicCollectionsByName: new Map(), // Music library collections keyed by channelNameKey; audio-mode entries land here
   scraperEditingName: null, // Original name of the channel being edited; null when adding
   currentWatchData: null,
   upNextSource: 'feed', // 'feed' or 'channel'
@@ -1631,15 +1638,19 @@ const App = {
     this.showLoading(true);
     this.scraperStatus.textContent = 'Loading channels...';
     try {
-      const [scraperChannels, mytubeChannels] = await Promise.all([
+      const [scraperChannels, mytubeChannels, musicData] = await Promise.all([
         api.getScraperChannels(),
         api.getChannels('all'),
+        api.getMusicCollections().catch(() => ({ collections: [] })),
       ]);
       this.scraperChannels = scraperChannels;
       this.mytubeChannelsByName = new Map(
-        mytubeChannels.map((ch) => [(ch.name || '').trim().toLowerCase(), ch])
+        mytubeChannels.map((ch) => [channelNameKey(ch.name), ch])
       );
-      const configNames = new Set(scraperChannels.map((ch) => (ch.name || '').trim().toLowerCase()));
+      this.musicCollectionsByName = new Map(
+        (musicData.collections || []).map((collection) => [channelNameKey(collection.name), collection])
+      );
+      const configNames = new Set(scraperChannels.map((ch) => channelNameKey(ch.name)));
       this.unconfiguredChannels = [...this.mytubeChannelsByName.entries()]
         .filter(([key]) => !configNames.has(key))
         .map(([, ch]) => ch);
@@ -1660,10 +1671,14 @@ const App = {
 
   renderChannelRows() {
     const filter = this.channelSubscriptionFilter;
-    const configRows = this.scraperChannels.map((channel) => ({
-      channel,
-      match: this.mytubeChannelsByName.get((channel.name || '').trim().toLowerCase()) || null,
-    }));
+    const configRows = this.scraperChannels.map((channel) => {
+      const key = channelNameKey(channel.name);
+      return {
+        channel,
+        match: this.mytubeChannelsByName.get(key) || null,
+        collection: this.musicCollectionsByName.get(key) || null,
+      };
+    });
     const downloadedRows = this.unconfiguredChannels.map((match) => ({
       channel: {
         name: match.name,
@@ -1695,8 +1710,8 @@ const App = {
       return;
     }
     this.showEmpty(false);
-    rows.forEach(({ channel, match }) => {
-      this.scraperList.appendChild(this.createChannelRow(channel, match));
+    rows.forEach(({ channel, match, collection }) => {
+      this.scraperList.appendChild(this.createChannelRow(channel, match, collection));
     });
   },
 
@@ -1715,18 +1730,23 @@ const App = {
     });
   },
 
-  createChannelRow(channel, match) {
+  createChannelRow(channel, match, collection = null) {
     const subscribed = Boolean(match && match.subscribed);
     const row = document.createElement('li');
     row.className = 'scraper-row';
 
-    const identity = document.createElement(match ? 'a' : 'div');
+    const identity = document.createElement(match || collection ? 'a' : 'div');
     identity.className = 'scraper-row-identity';
-    if (match) identity.href = `#channel/${encodeURIComponent(match.channel_id)}`;
+    if (match) {
+      identity.href = `#channel/${encodeURIComponent(match.channel_id)}`;
+    } else if (collection) {
+      identity.href = `#music/collection/${encodeURIComponent(collection.name)}`;
+    }
 
     const avatar = document.createElement('div');
     avatar.className = 'channel-avatar';
-    this.populateAvatarElement(avatar, channel.name, match ? match.thumbnail_url : null);
+    const thumbUrl = match ? match.thumbnail_url : (collection ? collection.image_url : null);
+    this.populateAvatarElement(avatar, channel.name, thumbUrl);
 
     const text = document.createElement('div');
     text.className = 'scraper-row-text';
@@ -1735,7 +1755,7 @@ const App = {
     name.textContent = channel.name;
     const meta = document.createElement('div');
     meta.className = 'scraper-row-meta';
-    meta.textContent = this.channelRowMeta(channel, match);
+    meta.textContent = this.channelRowMeta(channel, match, collection);
     text.append(name, meta);
     identity.append(avatar, text);
 
@@ -1747,7 +1767,11 @@ const App = {
     bellBtn.className = `scraper-icon-btn scraper-bell${subscribed ? ' active' : ''}`;
     bellBtn.innerHTML = subscribed ? this.icons.bell : this.icons.bellOff;
     bellBtn.disabled = !match;
-    bellBtn.title = match ? (subscribed ? 'Unsubscribe' : 'Subscribe') : 'Not downloaded yet';
+    if (match) {
+      bellBtn.title = subscribed ? 'Unsubscribe' : 'Subscribe';
+    } else {
+      bellBtn.title = collection ? 'Music playlists have no subscriptions' : 'Not downloaded yet';
+    }
     bellBtn.setAttribute('aria-label', bellBtn.title);
     bellBtn.addEventListener('click', () => this.toggleChannelSubscription(match, channel.name));
 
@@ -1764,11 +1788,13 @@ const App = {
     return row;
   },
 
-  channelRowMeta(channel, match) {
+  channelRowMeta(channel, match, collection = null) {
     const parts = [];
     if (match) {
       parts.push(`${match.total_videos} ${match.total_videos === 1 ? 'video' : 'videos'}`);
       parts.push(match.latest_upload_date ? `Last video ${this.formatUploadDate(match.latest_upload_date)}` : 'No uploads yet');
+    } else if (collection) {
+      parts.push(`${collection.track_count} ${collection.track_count === 1 ? 'track' : 'tracks'} in Music library`);
     } else {
       parts.push('Not downloaded yet');
     }

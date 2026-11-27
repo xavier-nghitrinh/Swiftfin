@@ -1,7 +1,18 @@
 import sqlite3
+import unicodedata
 from typing import List, Dict, Any, Optional
 from backend.database import get_db
 from backend.user_service import UserService
+
+
+def channel_name_key(name: Optional[str]) -> str:
+    """Key that treats accents, full-width punctuation, and letter case as the same name.
+
+    Must match channelNameKey in frontend/js/app.js, which joins scraper config names to channels.
+    """
+    decomposed = unicodedata.normalize("NFKD", name or "")
+    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return " ".join(stripped.replace("đ", "d").replace("Đ", "D").casefold().split())
 
 # Joins the requesting user's watch state for YouTube videos; binds user_id first.
 YOUTUBE_PROGRESS_JOIN = "LEFT JOIN user_progress p ON p.media_id = v.video_id AND p.user_id = ? AND p.media_type = 'youtube'"
@@ -150,14 +161,14 @@ class FeedService:
 
         The DB can hold several channel rows with the same name (for example a folder-based ID
         and a YouTube ID from an older path). Only one row per name is listed: the one with the
-        most videos, so the duplicate empty rows don't appear.
+        most videos, so the duplicate empty rows don't appear. Names are compared with channel_name_key.
         """
         with get_db() as conn:
             rows = FeedService._fetch_channels(conn.cursor(), user_id)
 
         canonical: Dict[str, Dict[str, Any]] = {}
         for row in rows:
-            key = (row["name"] or "").casefold()
+            key = channel_name_key(row["name"])
             best = canonical.get(key)
             if best is None or (row["total_videos"], row["channel_id"]) > (best["total_videos"], best["channel_id"]):
                 canonical[key] = row

@@ -279,6 +279,31 @@ def test_duplicate_channel_rows_list_once_with_their_videos(temp_db):
     assert [c["channel_id"] for c in channels] == ["folder_alpha"]
     assert channels[0]["total_videos"] == 1
 
+def test_channel_rows_with_diacritic_or_fullwidth_name_variants_list_once(temp_db):
+    with get_db() as conn:
+        for channel_id, name in [
+            ("d__ng___a_l_", "Dương Địa Lý"),
+            ("UCduong", "Duong Dia Ly"),
+            ("cd_why", "CD Media - Why？"),
+            ("UCcdwhy", "CD Media - Why?"),
+        ]:
+            conn.execute(
+                "INSERT INTO channels (channel_id, name, folder_path, thumbnail_url, created_at) VALUES (?, ?, '', '', '2024-01-01T00:00:00+00:00')",
+                (channel_id, name),
+            )
+        for video_id, channel_id, name in [("d1", "d__ng___a_l_", "Dương Địa Lý"), ("w1", "cd_why", "CD Media - Why？")]:
+            conn.execute(
+                """INSERT INTO videos (video_id, channel_id, channel_name, title, upload_date, jellyfin_item_id, created_at, updated_at)
+                   VALUES (?, ?, ?, 'Video', '20240101', ?, '2024-01-01T00:00:00+00:00', '2024-01-01T00:00:00+00:00')""",
+                (video_id, channel_id, name, video_id),
+            )
+        conn.commit()
+    headers = _create_user("Bao")
+
+    channels = client.get("/api/channels", headers=headers).json()
+    assert sorted(c["channel_id"] for c in channels) == ["cd_why", "d__ng___a_l_"]
+    assert all(c["total_videos"] == 1 for c in channels)
+
 def test_deleting_user_removes_their_subscriptions_and_progress(temp_db):
     _seed_channel_with_video("alpha", "a1")
     ann = _create_user("Ann")
