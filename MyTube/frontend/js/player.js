@@ -61,6 +61,7 @@ const Player = {
   shadowBoostExponents: { off: 1, low: 0.8, medium: 0.65, high: 0.5 },
   shadowBoostLevel: 'off',
   shadowBoostStorageKey: 'mytube.player.shadowBoost',
+  shadowGl: null,
   isHoldingSpeed: false,
   justFinishedHold: false,
   isHoveringControls: false,
@@ -132,11 +133,15 @@ const Player = {
     } catch (e) {}
   },
 
+  isIOSDevice() {
+    const ua = navigator.userAgent || '';
+    return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  },
+
   isIOSOrSafari() {
     const ua = navigator.userAgent || '';
-    const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     const isSafari = /^((?!chrome|android).)*safari/i.test(ua);
-    return isIOS || isSafari;
+    return this.isIOSDevice() || isSafari;
   },
 
   canPlayAV1() {
@@ -1417,8 +1422,15 @@ const Player = {
     if (filter) {
       filter.querySelectorAll('feFuncR, feFuncG, feFuncB').forEach((fn) => fn.setAttribute('exponent', String(exponent)));
     }
+    // iOS Safari ignores CSS/SVG filters on <video>, so the boost is drawn through a WebGL canvas there
+    const useCanvas = resolved !== 'off' && this.isIOSDevice();
     if (this.video) {
-      this.video.style.filter = resolved === 'off' ? '' : 'url(#shadow-boost-filter)';
+      this.video.style.filter = (resolved === 'off' || useCanvas) ? '' : 'url(#shadow-boost-filter)';
+    }
+    if (useCanvas) {
+      this.startShadowCanvas(exponent);
+    } else {
+      this.stopShadowCanvas();
     }
     if (this.shadowBtn) this.shadowBtn.classList.toggle('active', resolved !== 'off');
     if (this.shadowMenu) {
@@ -1429,6 +1441,128 @@ const Player = {
     if (persist) {
       try { localStorage.setItem(this.shadowBoostStorageKey, resolved); } catch (e) {}
     }
+  },
+
+  createShadowGl() {
+    const canvas = document.createElement('canvas');
+    canvas.className = 'video-shadow-canvas';
+    canvas.setAttribute('aria-hidden', 'true');
+    const gl = canvas.getContext('webgl', { premultipliedAlpha: false });
+    if (!gl) return false;
+
+    // Same math as the SVG path: gamma per channel (pow), then saturate 1.15 (the filter uses sRGB space)
+    const vertexSource = `
+      attribute vec2 a_pos;
+      varying vec2 v_uv;
+      void main() {
+        v_uv = a_pos * 0.5 + 0.5;
+        gl_Position = vec4(a_pos, 0.0, 1.0);
+      }`;
+    const fragmentSource = `
+      precision highp float;
+      uniform sampler2D u_frame;
+      uniform float u_exponent;
+      uniform float u_saturation;
+      varying vec2 v_uv;
+      void main() {
+        vec3 c = pow(texture2D(u_frame, v_uv).rgb, vec3(u_exponent));
+        float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        gl_FragColor = vec4(clamp(mix(vec3(luma), c, u_saturation), 0.0, 1.0), 1.0);
+      }`;
+    const compile = (type, source) => {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      return shader;
+    };
+    const program = gl.createProgram();
+    gl.attachShader(program, compile(gl.VERTEX_SHADER, vertexSource));
+    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragmentSource));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      console.warn('Shadow boost shader failed:', gl.getProgramInfoLog(program));
+      return false;
+    }
+    gl.useProgram(program);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const posLoc = gl.getAttribLocation(program, 'a_pos');
+    gl.enableVertexAttribArray(posLoc);
+    gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_saturation'), 1.15);
+
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+
+    this.video.insertAdjacentElement('afterend', canvas);
+    this.shadowGl = {
+      canvas,
+      gl,
+      texture,
+      exponentLoc: gl.getUniformLocation(program, 'u_exponent'),
+      exponent: 1,
+      active: false,
+      rafId: 0,
+    };
+
+    ['play', 'playing', 'pause', 'seeked', 'loadeddata', 'ended'].forEach((name) => {
+      this.video.addEventListener(name, () => {
+        const s = this.shadowGl;
+        if (s && s.active && !s.rafId) this.shadowTick();
+      });
+    });
+    return true;
+  },
+
+  startShadowCanvas(exponent) {
+    if (!this.shadowGl && !this.createShadowGl()) return;
+    const s = this.shadowGl;
+    s.exponent = exponent;
+    s.active = true;
+    s.canvas.classList.add('active');
+    if (!s.rafId) this.shadowTick();
+  },
+
+  stopShadowCanvas() {
+    const s = this.shadowGl;
+    if (!s) return;
+    s.active = false;
+    if (s.rafId) cancelAnimationFrame(s.rafId);
+    s.rafId = 0;
+    s.canvas.classList.remove('active');
+  },
+
+  // Draws the current frame, then keeps drawing on each animation frame while the video plays
+  shadowTick() {
+    const s = this.shadowGl;
+    if (!s || !s.active) return;
+    const v = this.video;
+    if (v.readyState >= 2 && v.videoWidth) {
+      if (s.canvas.width !== v.videoWidth || s.canvas.height !== v.videoHeight) {
+        s.canvas.width = v.videoWidth;
+        s.canvas.height = v.videoHeight;
+        s.gl.viewport(0, 0, v.videoWidth, v.videoHeight);
+      }
+      try {
+        s.gl.bindTexture(s.gl.TEXTURE_2D, s.texture);
+        s.gl.texImage2D(s.gl.TEXTURE_2D, 0, s.gl.RGBA, s.gl.RGBA, s.gl.UNSIGNED_BYTE, v);
+        s.gl.uniform1f(s.exponentLoc, s.exponent);
+        s.gl.drawArrays(s.gl.TRIANGLE_STRIP, 0, 4);
+      } catch (err) {
+        // e.g. DRM or cross-origin video that WebGL cannot read; play without the boost
+        console.warn('Shadow boost unavailable for this video:', err);
+        this.stopShadowCanvas();
+        return;
+      }
+    }
+    if (!s.active) return;
+    s.rafId = (!v.paused && !v.ended) ? requestAnimationFrame(() => this.shadowTick()) : 0;
   },
 
   isFullscreen() {

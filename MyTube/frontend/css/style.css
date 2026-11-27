@@ -867,6 +867,21 @@ video {
   touch-action: none;
 }
 
+/* iOS shadow boost: WebGL canvas drawn over the video, see setShadowBoost in player.js */
+.video-shadow-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  display: none;
+}
+
+.video-shadow-canvas.active {
+  display: block;
+}
+
 /* Double-Tap Seek Indicators (YouTube Style Left / Right Jump) */
 .double-tap-indicator {
   position: absolute;

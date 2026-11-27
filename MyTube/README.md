@@ -37,7 +37,7 @@ For Jellyfin credentials, user/library IDs, and migration steps, see [JELLYFIN_S
    - **Hold for 1.8x Speed:** Press and hold screen or mouse anywhere on the video for > 250ms to speed up to 1.8x with animated on-screen badge; restores previous speed on release.
    - **Swipe to Seek:** On touch, swipe right to jump forward or left to jump back 5 seconds (keyboard arrows, double-tap, and lock-screen seek also use 5 seconds).
    - **Speed Selector:** 1.0x to 2.0x.
-   - **Shadow Boost:** The sun button in the player (Off / Low / Medium / High) lifts dark areas so detail is visible in bright surroundings, such as outdoors on a phone or tablet. It is a display-only filter that does not change the stream, and the choice is saved in this browser.
+   - **Shadow Boost:** The sun button in the player (Off / Low / Medium / High) lifts dark areas so detail is visible in bright surroundings, such as outdoors on a phone or tablet. It is a display-only filter that does not change the stream, and the choice is saved in this browser. iOS Safari ignores CSS/SVG filters on video, so on iPhone and iPad the same gamma curve is drawn through a WebGL canvas over the video (DRM-protected streams stay unboosted).
    - **Quality Selector:** 1080p to 144p (default 480p), with each option labeled by its estimated data use in MB per hour. Direct/original and audio-only don't show an estimate.
    - **Data Usage Readout:** Estimated data consumed since the current playback started, shown under the player. Not stored.
    - **Fullscreen Support:** Desktop Fullscreen API + iOS Safari WebKit fullscreen.
