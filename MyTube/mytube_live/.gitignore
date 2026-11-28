@@ -1,0 +1,4 @@
+*cookies*.txt
+cookies-jar.txt
+.venv/
+__pycache__/

@@ -1,0 +1,596 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mytube_live PoC</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #0f0f0f; color: #eee; }
+  header { display: flex; gap: 16px; align-items: center; padding: 10px 16px; background: #1b1b1b; flex-wrap: wrap; }
+  #back { margin-left: auto; }
+  main { padding: 16px; }
+  input, select, button { font: inherit; padding: 6px 8px; }
+  .controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+  .card { cursor: pointer; background: #1b1b1b; border-radius: 8px; overflow: hidden; }
+  .card img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; display: block; }
+  .card .t { padding: 8px; font-size: 14px; }
+  .card .thumb { position: relative; }
+  .card .dur { position: absolute; right: 6px; bottom: 6px; background: rgba(0, 0, 0, 0.8); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+  .card .m { padding: 0 8px; color: #aaa; font-size: 12px; }
+  .card .m + .m { padding-bottom: 8px; }
+  .more { text-align: center; margin: 16px 0; }
+  .more button { padding: 8px 20px; }
+  video { width: 100%; max-height: 70vh; background: #000; }
+  .status { color: #aaa; margin: 8px 0; }
+  .err { color: #ff7a7a; }
+  #player { margin-bottom: 16px; }
+  .desc { white-space: pre-wrap; color: #bbb; font-size: 13px; }
+  .chan { color: #9ecbff; cursor: pointer; }
+  .chan:hover { text-decoration: underline; }
+  .ch-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  .ch-row[hidden] { display: none; }
+  .ch-card { cursor: pointer; background: #1b1b1b; border-radius: 8px; padding: 12px; width: 150px; text-align: center; }
+  .ch-card:hover { background: #262626; }
+  .ch-card img { width: 72px; height: 72px; border-radius: 50%; object-fit: cover; display: block; margin: 0 auto 8px; }
+  .ch-card .t { font-size: 14px; }
+  .ch-card .m { color: #aaa; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <strong>mytube_live</strong>
+  <button id="back" hidden>← Back to search</button>
+</header>
+<main>
+  <section id="player" hidden>
+    <h2 id="v-title"></h2>
+    <div class="status" id="v-meta"></div>
+    <video id="video" controls playsinline></video>
+    <div class="controls">
+      <label>Quality <select id="quality"></select></label>
+      <label>Audio <select id="audio"></select></label>
+      <label>Subtitles <select id="subs"></select></label>
+      <label>Start at (s) <input id="jump" type="number" min="0" step="1" value="0" style="width:80px"></label>
+      <button id="jump-go">Go</button>
+    </div>
+    <div class="status" id="p-status"></div>
+  <div class="status" id="p-pull"></div>
+    <div class="err" id="p-error" style="white-space: pre-wrap"></div>
+    <div class="status" id="sub-sample" style="white-space: pre-wrap"></div>
+    <div class="desc" id="v-desc"></div>
+    <h3>Up next</h3>
+    <div class="status" id="upnext-msg"></div>
+    <div class="grid" id="upnext"></div>
+  </section>
+
+  <section id="home">
+    <form class="controls" id="search-form">
+      <input id="search-q" placeholder="Search YouTube" size="40">
+      <button>Search</button>
+      <label>Sort by <select id="search-sort"></select></label>
+    </form>
+    <div class="status" id="search-msg"></div>
+    <div class="ch-row" id="search-channels"></div>
+    <div class="grid" id="search-grid"></div>
+    <div class="more"><button id="search-more" hidden>Load more</button></div>
+  </section>
+
+  <section id="channel-page" hidden>
+    <h2 id="ch-name"></h2>
+    <form class="controls" id="channel-search-form">
+      <input id="channel-q" placeholder="Search in this channel" size="30">
+      <button>Search</button>
+      <button type="button" id="channel-reset" hidden>Show all videos</button>
+      <label>Sort by <select id="channel-sort"></select></label>
+    </form>
+    <div class="status" id="channel-msg"></div>
+    <div class="grid" id="channel-grid"></div>
+    <div class="more"><button id="channel-more" hidden>Load more</button></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const video = $('video');
+let cur = null; // {id, meta, height, audio, sub, start}
+let lastQuery = '';
+let channelRef = '';
+let channelQ = '';
+let playingId = null;
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtDur = (s) => {
+  if (s == null) return '';
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = Math.floor(s % 60);
+  return (h ? `${h}:${String(m).padStart(2, '0')}` : `${m}`) + `:${String(x).padStart(2, '0')}`;
+};
+
+async function api(path, params = {}) {
+  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== '' && v != null));
+  const r = await fetch(`${path}?${qs}`);
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { msg = (await r.json()).detail || msg; } catch (_) {}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+function showError(el, e) { el.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+
+// Returns '' when the URL answers 200, otherwise the server's error detail.
+async function serverProblem(url) {
+  const ctl = new AbortController();
+  try {
+    const r = await fetch(url, { signal: ctl.signal });
+    if (r.ok) {
+      ctl.abort();
+      return '';
+    }
+    let msg = r.statusText;
+    try {
+      const d = (await r.json()).detail;
+      msg = typeof d === 'string' ? d : JSON.stringify(d);
+    } catch (_) {}
+    return `HTTP ${r.status}: ${msg}`;
+  } catch (e) {
+    return e.name === 'AbortError' ? '' : `Request failed: ${e.message}`;
+  }
+}
+
+const MEDIA_ERRORS = { 1: 'aborted', 2: 'network error', 3: 'decode error', 4: 'source not supported' };
+
+const SORTS = [
+  ['date_desc', 'Upload date (newest)'],
+  ['date_asc', 'Upload date (oldest)'],
+  ['views_desc', 'View count (most)'],
+  ['views_asc', 'View count (fewest)'],
+  ['duration_desc', 'Duration (longest)'],
+  ['duration_asc', 'Duration (shortest)'],
+];
+const compactNumber = new Intl.NumberFormat('en', { notation: 'compact' });
+const fmtViews = (n) => (n == null ? '' : `${compactNumber.format(n)} views`);
+
+function fillSort(select, options, fallback) {
+  const current = select.value;
+  select.innerHTML = options.map(([v, label]) => `<option value="${v}">${label}</option>`).join('');
+  select.value = options.some(([v]) => v === current) ? current : fallback;
+}
+
+function cardsHtml(videos) {
+  return videos.map((v) => {
+    const channel = v.channel_id
+      ? `<span class="chan" data-channel="${esc(v.channel_id)}">${esc(v.channel)}</span>`
+      : esc(v.channel || '');
+    const duration = v.duration != null ? `<span class="dur">${fmtDur(v.duration)}</span>` : '';
+    const stats = [fmtViews(v.views), v.age_text].filter(Boolean).map((s) => esc(s)).join(' · ');
+    return `
+    <div class="card" data-id="${esc(v.id)}">
+      <div class="thumb"><img loading="lazy" src="${esc(v.thumbnail)}" alt="">${duration}</div>
+      <div class="t">${esc(v.title)}</div>
+      <div class="m">${channel}</div>
+      <div class="m">${stats}</div>
+    </div>`;
+  }).join('');
+}
+
+function renderChannels(el, channels) {
+  el.innerHTML = channels.map((c) => `
+    <div class="ch-card" data-channel="${esc(c.id)}">
+      ${c.thumbnail ? `<img loading="lazy" src="${esc(c.thumbnail)}" alt="">` : ''}
+      <div class="t">${esc(c.name)}</div>
+      <div class="m">Channel</div>
+    </div>`).join('');
+  el.hidden = !channels.length;
+}
+
+document.addEventListener('click', (e) => {
+  const chan = e.target.closest('.chan, .ch-card');
+  if (chan) return openChannel(chan.dataset.channel);
+  const card = e.target.closest('.card');
+  if (card) openVideo(card.dataset.id);
+});
+
+// Listing state for one grid. reset() starts a new query and load-more appends pages with offset.
+// A stale response (from before a reset) is dropped by comparing gen.
+const feeds = [];
+function createFeed({ fetchPage, grid, more, msg, pageSize, describe, onPage }) {
+  const feed = { params: null, gen: 0, offset: 0, hasMore: false, loading: false, paused: false, grid, more, msg };
+  feed.reset = (params) => {
+    feed.gen += 1;
+    feed.params = params;
+    feed.offset = 0;
+    feed.hasMore = true;
+    feed.loading = false;
+    feed.paused = false;
+    grid.innerHTML = '';
+    more.hidden = true;
+    return feed.loadMore();
+  };
+  feed.loadMore = async (manual = false) => {
+    if (!feed.params || feed.loading || !feed.hasMore) return;
+    // A failed page pauses auto-load so scrolling does not retry in a loop. The button resumes it.
+    if (manual) feed.paused = false;
+    if (feed.paused) return;
+    const gen = feed.gen;
+    feed.loading = true;
+    more.disabled = true;
+    msg.textContent = 'Loading...';
+    try {
+      const r = await fetchPage({ ...feed.params, offset: feed.offset, limit: pageSize });
+      if (gen !== feed.gen) return;
+      feed.offset += r.videos.length;
+      feed.hasMore = Boolean(r.has_more) && r.videos.length > 0;
+      grid.insertAdjacentHTML('beforeend', cardsHtml(r.videos));
+      more.hidden = !feed.hasMore;
+      msg.textContent = feed.offset ? `${describe(feed)}${feed.hasMore ? '' : ' · end of results'}` : 'No videos found';
+      if (onPage) onPage(r);
+    } catch (e) {
+      if (gen !== feed.gen) return;
+      feed.paused = true;
+      more.hidden = false;
+      showError(msg, e);
+    } finally {
+      if (gen === feed.gen) {
+        feed.loading = false;
+        more.disabled = false;
+        maybeAutoLoad();
+      }
+    }
+  };
+  more.onclick = () => feed.loadMore(true);
+  feeds.push(feed);
+  return feed;
+}
+
+// Loads the next page when the Load more button is near the bottom of the viewport.
+function maybeAutoLoad() {
+  for (const feed of feeds) {
+    if (!feed.hasMore || feed.loading || feed.paused || feed.more.offsetParent === null) continue;
+    if (feed.more.getBoundingClientRect().top < window.innerHeight + 200) feed.loadMore();
+  }
+}
+window.addEventListener('scroll', maybeAutoLoad, { passive: true });
+window.addEventListener('resize', maybeAutoLoad);
+
+const searchFeed = createFeed({
+  fetchPage: (p) => api('/api/search', p),
+  grid: $('search-grid'),
+  more: $('search-more'),
+  msg: $('search-msg'),
+  pageSize: 20,
+  describe: (f) => `${f.offset} videos`,
+});
+
+const channelFeed = createFeed({
+  fetchPage: (p) => api(p.q ? '/api/channel/search' : '/api/channel', p),
+  grid: $('channel-grid'),
+  more: $('channel-more'),
+  msg: $('channel-msg'),
+  pageSize: 30,
+  describe: (f) => `${f.offset} videos${f.params.q ? ` matching "${f.params.q}"` : ''}`,
+  onPage: (r) => { if (r.channel) $('ch-name').textContent = r.channel.name; },
+});
+
+fillSort($('search-sort'), [['relevance', 'Relevance'], ...SORTS], 'relevance');
+
+$('search-form').onsubmit = (e) => {
+  e.preventDefault();
+  const q = $('search-q').value.trim();
+  if (!q) return;
+  lastQuery = q;
+  searchFeed.reset({ q, sort: $('search-sort').value });
+  loadChannelChips(q);
+};
+
+$('search-sort').onchange = () => {
+  if (lastQuery) searchFeed.reset({ q: lastQuery, sort: $('search-sort').value });
+};
+
+// Channel matches for a query are a best-effort extra, so failures just hide the row.
+async function loadChannelChips(q) {
+  const chips = $('search-channels');
+  chips.hidden = true;
+  chips.innerHTML = '';
+  try {
+    const r = await api('/api/search/channels', { q });
+    if (q === lastQuery) renderChannels(chips, r.channels);
+  } catch (_) {}
+}
+
+function refreshChannelSort() {
+  const options = channelQ ? [['relevance', 'Relevance'], ...SORTS] : SORTS;
+  fillSort($('channel-sort'), options, 'date_desc');
+  $('channel-reset').hidden = !channelQ;
+}
+
+function loadChannel() {
+  return channelFeed.reset({ ref: channelRef, q: channelQ, sort: $('channel-sort').value });
+}
+
+function openChannel(ref) {
+  if (!ref) return;
+  channelRef = ref;
+  channelQ = '';
+  $('channel-q').value = '';
+  $('ch-name').textContent = '';
+  $('home').hidden = true;
+  $('channel-page').hidden = false;
+  $('back').hidden = false;
+  refreshChannelSort();
+  loadChannel();
+  $('channel-page').scrollIntoView();
+}
+
+$('back').onclick = () => {
+  $('channel-page').hidden = true;
+  $('back').hidden = true;
+  $('home').hidden = false;
+  $('home').scrollIntoView();
+};
+
+$('channel-sort').onchange = () => {
+  if (channelRef) loadChannel();
+};
+
+$('channel-search-form').onsubmit = (e) => {
+  e.preventDefault();
+  channelQ = $('channel-q').value.trim();
+  refreshChannelSort();
+  if (channelRef) loadChannel();
+};
+
+$('channel-reset').onclick = () => {
+  $('channel-q').value = '';
+  channelQ = '';
+  refreshChannelSort();
+  if (channelRef) loadChannel();
+};
+
+function videoMetaHtml(meta) {
+  const channel = meta.channel_url
+    ? `<span class="chan" data-channel="${esc(meta.channel_url)}">${esc(meta.channel)}</span>`
+    : esc(meta.channel || '');
+  const stats = [fmtViews(meta.views), meta.age_text, fmtDur(meta.duration)].filter(Boolean).map((s) => esc(s));
+  return [channel, ...stats].filter(Boolean).join(' · ');
+}
+
+async function loadUpNext(id) {
+  const msg = $('upnext-msg');
+  $('upnext').innerHTML = '';
+  msg.textContent = 'Loading...';
+  try {
+    const r = await api(`/api/related/${encodeURIComponent(id)}`);
+    if (playingId !== id) return;
+    $('upnext').innerHTML = cardsHtml(r.videos);
+    msg.textContent = r.videos.length ? '' : 'No suggestions found';
+  } catch (e) {
+    if (playingId === id) showError(msg, e);
+  }
+}
+
+// Detach the current stream immediately so the old video doesn't keep playing while the next one is prepared.
+function stopPlayback() {
+  stopPullMonitor();
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+}
+
+// Polls how far the server has read from YouTube and compares it with the player position.
+let pullTimer = null;
+
+function stopPullMonitor() {
+  clearInterval(pullTimer);
+  pullTimer = null;
+  $('p-pull').textContent = '';
+}
+
+function startPullMonitor(sid) {
+  stopPullMonitor();
+  const tick = async () => {
+    const res = await fetch(`/api/pull/${sid}`);
+    // 404 is expected until the server has finished extraction and started ffmpeg, so keep polling.
+    if (res.status === 404) {
+      $('p-pull').textContent = 'Server pulling from YouTube: waiting for extraction to finish…';
+      return;
+    }
+    if (!res.ok) return stopPullMonitor();
+    const p = await res.json();
+    const lead = p.pulled - currentPos();
+    const leadText = lead >= 0 ? `${fmtDur(lead)} ahead of` : `${fmtDur(-lead)} behind`;
+    $('p-pull').textContent = `Server pulled from YouTube up to ${fmtDur(p.pulled)}${p.done ? ' (finished)' : ''} · ${leadText} playback`;
+    if (p.done) {
+      clearInterval(pullTimer);
+      pullTimer = null;
+    }
+  };
+  pullTimer = setInterval(tick, 1000);
+  tick();
+}
+
+async function openVideo(id) {
+  playingId = id;
+  stopPlayback();
+  $('player').hidden = false;
+  $('player').scrollIntoView();
+  $('p-status').textContent = 'Loading...';
+  $('p-error').textContent = '';
+  $('quality').innerHTML = '';
+  $('audio').innerHTML = '';
+  $('subs').innerHTML = '<option value="">Off</option>';
+  $('jump').value = 0;
+  cur = { id, meta: null, height: null, audio: null, start: 0 };
+  loadUpNext(id);
+  // The stream uses the server defaults, so it does not wait for metadata. The selects fill in when it arrives.
+  load(0);
+  try {
+    const meta = await api(`/api/video/${id}`);
+    if (playingId !== id) return;
+    applyMeta(meta);
+  } catch (e) {
+    if (playingId === id) showError($('p-error'), e);
+  }
+}
+
+function applyMeta(meta) {
+  cur.meta = meta;
+  $('v-title').textContent = meta.title;
+  $('v-meta').innerHTML = videoMetaHtml(meta);
+  $('v-desc').textContent = meta.description;
+
+  const qualities = meta.qualities;
+    const preferred = qualities.find((q) => q.height <= 1080) || qualities[qualities.length - 1];
+    $('quality').innerHTML = qualities.length
+      ? qualities.map((q) => `<option value="${q.height}">${q.height}p${q.fps && q.fps > 30 ? q.fps : ''}</option>`).join('')
+      : '<option value="360">360p (muxed)</option>';
+    if (preferred) $('quality').value = preferred.height;
+
+    const tracks = meta.audio_tracks;
+    $('audio').innerHTML = tracks.length
+      ? tracks.map((t) => `<option value="${esc(t.format_id)}">${esc(t.label)}${t.language ? ` [${esc(t.language)}]` : ''}${t.abr ? ` ${Math.round(t.abr)}kbps` : ''}</option>`).join('')
+      : '<option value="">(no audio tracks)</option>';
+    const hasLabel = (t, word) => (t.label || '').toLowerCase().includes(word);
+    const defaultTrack = tracks.find((t) => hasLabel(t, 'original') && hasLabel(t, 'medium'))
+      || tracks.find((t) => hasLabel(t, 'medium'))
+      || tracks[0];
+    if (defaultTrack) $('audio').value = defaultTrack.format_id;
+
+    const manual = meta.subtitles.filter((s) => !s.auto);
+    const auto = meta.subtitles.filter((s) => s.auto);
+    const opt = (s) => `<option value="${s.auto ? 'a' : 'm'}:${esc(s.lang)}">${esc(s.name)} [${esc(s.lang)}]</option>`;
+    $('subs').innerHTML = '<option value="">Off</option>'
+      + (manual.length ? `<optgroup label="Manual (${manual.length})">${manual.map(opt).join('')}</optgroup>` : '')
+      + (auto.length ? `<optgroup label="Auto-generated (${auto.length})">${auto.map(opt).join('')}</optgroup>` : '');
+}
+
+function currentPos() { return cur.start + (video.currentTime || 0); }
+
+function playerError(text) { $('p-error').textContent = text; }
+
+video.addEventListener('error', async () => {
+  if (!cur || !video.getAttribute('src')) return;
+  const err = video.error;
+  const summary = `Playback failed: ${MEDIA_ERRORS[err?.code] || 'unknown error'}${err?.message ? ` (${err.message})` : ''}`;
+  playerError(summary);
+  const problem = await serverProblem(video.src);
+  playerError(problem
+    ? `${summary}\nServer: ${problem}`
+    : `${summary}\nServer stream responded OK, so the browser could not decode it.`);
+});
+
+function selectedSubtitle() {
+  const v = $('subs').value;
+  if (!v) return null;
+  return { auto: v[0] === 'a', lang: v.slice(2) };
+}
+
+function parseVttLines(text, max) {
+  const out = [];
+  for (const block of text.replace(/\r/g, '').split(/\n\s*\n/)) {
+    const rows = block.split('\n');
+    const arrow = rows.findIndex((l) => l.includes('-->'));
+    if (arrow < 0) continue;
+    const line = rows.slice(arrow + 1).map((l) => l.replace(/<[^>]+>/g, '').trim()).filter(Boolean).join(' ');
+    if (line && out[out.length - 1] !== line) out.push(line);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+async function showSubtitleSample(sub) {
+  const box = $('sub-sample');
+  box.textContent = '';
+  if (!sub || !cur) return;
+  const id = cur.id;
+  box.textContent = 'Subtitle sample: loading...';
+  try {
+    const qs = new URLSearchParams({ lang: sub.lang, auto: sub.auto, start: 0 });
+    const res = await fetch(`/api/video/${id}/subtitle?${qs}`);
+    if (!cur || cur.id !== id) return;
+    if (!res.ok) {
+      const body = await res.text();
+      let msg = body;
+      try { msg = JSON.parse(body).detail || body; } catch {}
+      box.textContent = `Subtitle sample unavailable: ${msg}`;
+      return;
+    }
+    const lines = parseVttLines(await res.text(), 3);
+    box.textContent = lines.length
+      ? `Subtitle sample:\n${lines.join('\n')}`
+      : 'Subtitle sample unavailable: no cues in file';
+  } catch (e) {
+    if (cur && cur.id === id) box.textContent = `Subtitle sample unavailable: ${e.message}`;
+  }
+}
+
+function setTrack() {
+  video.querySelectorAll('track').forEach((t) => t.remove());
+  const sub = selectedSubtitle();
+  showSubtitleSample(sub);
+  if (!sub) return;
+  const t = document.createElement('track');
+  t.kind = 'subtitles';
+  t.default = true;
+  t.srclang = sub.lang;
+  t.label = $('subs').selectedOptions[0].textContent;
+  const qs = new URLSearchParams({ lang: sub.lang, auto: sub.auto, start: cur.start });
+  t.src = `/api/video/${cur.id}/subtitle?${qs}`;
+  t.addEventListener('load', () => { t.track.mode = 'showing'; });
+  t.addEventListener('error', async () => {
+    playerError(`Subtitle failed: ${await serverProblem(t.src) || 'unknown error'}`);
+  });
+  video.appendChild(t);
+}
+
+let loadToken = 0;
+
+async function load(start) {
+  const token = ++loadToken;
+  const id = cur.id;
+  // Empty selects (metadata not loaded yet) leave height and audio out, so the server picks its defaults.
+  const height = Number($('quality').value) || null;
+  const audio = $('audio').value || null;
+  const label = height ? `${height}p` : 'default quality';
+  playerError('');
+  stopPlayback();
+  $('p-status').textContent = `Loading ${fmtDur(start)} · ${label}...`;
+  let streamStart = start;
+  if (start > 0) {
+    // The server copies video from a keyframe, so the stream must begin on the keyframe at or before `start`.
+    const keyParams = new URLSearchParams({ start: start.toFixed(3) });
+    if (height) keyParams.set('height', height);
+    const res = await fetch(`/api/keyframe/${id}?${keyParams}`);
+    if (token !== loadToken) return;
+    if (!res.ok) {
+      playerError(`Seek failed: ${await res.text()}`);
+      return;
+    }
+    streamStart = (await res.json()).start;
+  }
+  if (token !== loadToken) return;
+  cur.start = streamStart;
+  cur.height = height;
+  cur.audio = audio;
+  const qs = new URLSearchParams({ start: streamStart.toFixed(3) });
+  if (height) qs.set('height', height);
+  if (audio) qs.set('audio', audio);
+  // Random id so the page can poll this stream's pull progress; crypto.randomUUID is unavailable off localhost.
+  const sid = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  qs.set('sid', sid);
+  video.src = `/api/stream/${id}?${qs}`;
+  video.play().catch(() => {});
+  startPullMonitor(sid);
+  setTrack();
+  const audioLabel = $('audio').selectedOptions[0]?.textContent || 'default audio';
+  $('p-status').textContent = `Playing at ${fmtDur(start)} · ${label} · audio: ${audioLabel}`;
+}
+
+$('quality').onchange = () => cur && load(currentPos());
+$('audio').onchange = () => cur && load(currentPos());
+$('subs').onchange = () => cur && setTrack();
+$('jump-go').onclick = () => cur && load(Math.max(0, Number($('jump').value) || 0));
+</script>
+</body>
+</html>
