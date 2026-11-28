@@ -22,8 +22,12 @@
   .card .m + .m { padding-bottom: 8px; }
   .more { text-align: center; margin: 16px 0; }
   .more button { padding: 8px 20px; }
-  #cover-bar { position: relative; height: 4px; margin: 0 8px 6px; background: rgba(255, 255, 255, 0.18); border-radius: 2px; overflow: hidden; }
-  #cover-bar span { position: absolute; top: 0; bottom: 0; background: rgba(255, 255, 255, 0.6); }
+  /* One seekbar: the track gradient shows played (red), server-cached (light grey) and uncached (dark grey) ranges. */
+  #player-seekbar { -webkit-appearance: none; appearance: none; background: transparent; height: 14px; margin: 0; }
+  #player-seekbar::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: var(--seek-track, #4d4d4d); }
+  #player-seekbar::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -4px; border: 0; border-radius: 50%; background: var(--accent-red); }
+  #player-seekbar::-moz-range-track { height: 6px; border: 0; border-radius: 3px; background: var(--seek-track, #4d4d4d); }
+  #player-seekbar::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--accent-red); }
   .status { color: #aaa; margin: 8px 0; }
   .err { color: #ff7a7a; }
   #player { margin-bottom: 16px; }
@@ -88,7 +92,6 @@
           <div class="seekbar-container">
             <input type="range" class="seekbar" id="player-seekbar" min="0" max="100" value="0" step="0.1">
           </div>
-          <div id="cover-bar"></div>
           <div class="controls-row">
             <div class="controls-left">
               <button class="btn-icon" id="player-play-btn" title="Play/Pause (k)">
@@ -162,6 +165,7 @@
       <button>Search</button>
       <label>Sort by <select id="search-sort"></select></label>
     </form>
+    <div class="status" id="cache-size"></div>
     <div class="status" id="search-msg"></div>
     <div class="ch-row" id="search-channels"></div>
     <div class="grid" id="search-grid"></div>
@@ -198,6 +202,13 @@ const fmtDur = (s) => {
   if (s == null) return '';
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = Math.floor(s % 60);
   return (h ? `${h}:${String(m).padStart(2, '0')}` : `${m}`) + `:${String(x).padStart(2, '0')}`;
+};
+
+const fmtBytes = (n) => {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
 };
 
 async function getJson(path, params = {}) {
@@ -422,6 +433,7 @@ $('back').onclick = () => {
   $('back').hidden = true;
   $('home').hidden = false;
   $('home').scrollIntoView();
+  refreshCacheSize();
 };
 
 $('channel-sort').onchange = () => {
@@ -513,26 +525,61 @@ function playbackFor(meta, height, audioIndex) {
   };
 }
 
-// Server cache strip. It polls every 2s, so the bar grows while the server pulls from YouTube.
+// Server cache is drawn on the MyTube seekbar track. It polls coverage every 2s, and repaints every 250ms so the played part follows the playhead.
 let coverageTimer = null;
+let seekTimer = null;
 let coverageBusy = false;
+let seekCoverage = null;
+let seekPaintedTrack = '';
+
+const SEEK_PLAYED = '#ff0000';
+const SEEK_CACHED = '#a6a6a6';
+const SEEK_UNCACHED = '#4d4d4d';
+
+function seekTrackGradient(c, playedPct) {
+  const pct = (t) => ((t / c.duration) * 100).toFixed(3);
+  const stops = [];
+  let cursor = 0;
+  for (const [s, e] of c.ranges) {
+    if (s > cursor) stops.push(`${SEEK_UNCACHED} ${pct(cursor)}% ${pct(s)}%`);
+    stops.push(`${SEEK_CACHED} ${pct(s)}% ${pct(e)}%`);
+    cursor = e;
+  }
+  if (cursor < c.duration) stops.push(`${SEEK_UNCACHED} ${pct(cursor)}% 100%`);
+  const cache = `linear-gradient(to right, ${stops.join(', ')})`;
+  return `linear-gradient(to right, ${SEEK_PLAYED} 0%, ${SEEK_PLAYED} ${playedPct}%, transparent ${playedPct}%), ${cache}`;
+}
+
+function paintSeekbar() {
+  const bar = $('player-seekbar');
+  const track = seekCoverage && seekCoverage.duration > 0
+    ? seekTrackGradient(seekCoverage, Number(bar.value) || 0)
+    : '';
+  if (track === seekPaintedTrack) return;
+  seekPaintedTrack = track;
+  if (track) bar.style.setProperty('--seek-track', track);
+  else bar.style.removeProperty('--seek-track');
+}
 
 function stopCoverage() {
   clearInterval(coverageTimer);
+  clearInterval(seekTimer);
   coverageTimer = null;
-  $('cover-bar').innerHTML = '';
+  seekTimer = null;
+  seekCoverage = null;
+  paintSeekbar();
   $('cover-text').textContent = '';
 }
 
 function renderCoverage(c) {
   if (!c.duration) {
-    $('cover-bar').innerHTML = '';
+    seekCoverage = null;
+    paintSeekbar();
     $('cover-text').textContent = 'Server cache: starting...';
     return;
   }
-  $('cover-bar').innerHTML = c.ranges
-    .map(([s, e]) => `<span style="left:${(s / c.duration) * 100}%;width:${((e - s) / c.duration) * 100}%"></span>`)
-    .join('');
+  seekCoverage = c;
+  paintSeekbar();
   const cached = c.ranges.reduce((sum, [s, e]) => sum + (e - s), 0);
   const pos = Player.getCurrentTime();
   const run = c.ranges.find(([s, e]) => pos >= s && pos < e);
@@ -542,6 +589,7 @@ function renderCoverage(c) {
 
 function startCoverage(id) {
   stopCoverage();
+  seekTimer = setInterval(paintSeekbar, 250);
   const tick = async () => {
     if (coverageBusy || !current || current.id !== id) return;
     coverageBusy = true;
@@ -624,6 +672,16 @@ $('video-player').addEventListener('error', async () => {
 
 $('jump-go').onclick = () => Player.seekTo(Math.max(0, Number($('jump').value) || 0));
 
+async function refreshCacheSize() {
+  try {
+    const { bytes } = await getJson('/api/cache');
+    $('cache-size').textContent = `Server cache on disk: ${fmtBytes(bytes)}`;
+  } catch (_) {
+    $('cache-size').textContent = '';
+  }
+}
+
+refreshCacheSize();
 Player.init();
 </script>
 </body>

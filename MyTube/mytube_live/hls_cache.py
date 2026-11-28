@@ -109,6 +109,9 @@ class _Track:
         self.waiting: set[int] = set()
         self.retry_at: dict[int, float] = {}
         self.failures: dict[int, int] = {}
+        # A failing track pauses as a whole, so one rejected host does not turn into a flood of requests.
+        self.backoff = 0
+        self.pause_until = 0.0
         self.focus = 0
         self.bytes = 0
         self.refreshed_at = 0.0
@@ -130,6 +133,9 @@ class _Video:
 def _next_segment(track: _Track, now: float) -> tuple[int, int, int] | None:
     """Returns (band, order, index) of the track's next segment. Order ranks tracks inside a band, so the video and
     audio tracks of one seek are fetched side by side instead of one track starving the other."""
+    if track.pause_until > now:
+        return None
+
     def ready(i: int) -> bool:
         return not track.done[i] and i not in track.inflight and track.retry_at.get(i, 0) <= now
 
@@ -230,6 +236,18 @@ class HlsCache:
                 t += d
         return {"duration": round(t, 3), "ranges": [[round(s, 2), round(e, 2)] for s, e in runs]}
 
+    def disk_bytes(self) -> int:
+        """Size of everything under the cache root, read from the filesystem. Does not touch any video's last access,
+        so polling it does not keep idle videos alive."""
+        total = 0
+        for dirpath, _, names in os.walk(self.root):
+            for name in names:
+                try:
+                    total += os.path.getsize(os.path.join(dirpath, name))
+                except OSError:
+                    pass
+        return total
+
     def _pick(self, now: float) -> tuple[_Track, int] | None:
         best = None
         ranked = sorted(self._videos.values(), key=lambda v: v.last_access, reverse=True)
@@ -270,7 +288,7 @@ class HlsCache:
             size = len(data)
         except Exception as e:
             error = e
-        if isinstance(error, urllib.error.HTTPError) and error.code in (403, 410):
+        if isinstance(error, urllib.error.HTTPError) and error.code in (401, 403, 410):
             self._refresh(track)
         with self._cv:
             track.inflight.discard(idx)
@@ -280,12 +298,20 @@ class HlsCache:
                     track.done[idx] = True
                     track.bytes += size
                     track.failures.pop(idx, None)
+                    track.backoff = 0
                 except OSError as e:
                     error = e
             if error is not None:
-                print(f"[hls] {track.owner.id} {track.fmt_id} segment {idx}: {error}", flush=True)
+                now = time.time()
                 failures = track.failures[idx] = track.failures.get(idx, 0) + 1
-                track.retry_at[idx] = time.time() + min(MAX_BACKOFF, 2 ** failures)
+                track.retry_at[idx] = now + min(MAX_BACKOFF, 2 ** failures)
+                # Only the first failure of a pause starts one; the other in-flight failures are covered by it.
+                if now >= track.pause_until:
+                    track.backoff += 1
+                    delay = min(MAX_BACKOFF, 2 ** track.backoff)
+                    track.pause_until = now + delay
+                    print(f"[hls] {track.owner.id} {track.fmt_id} segment {idx}: {error}; pausing track {delay}s "
+                          f"(pause {track.backoff})", flush=True)
             self._cv.notify_all()
         tmp.unlink(missing_ok=True)
 

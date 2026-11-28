@@ -64,9 +64,11 @@ python smoke_test.py http://127.0.0.1:8100 @vtv24
 
 - When a video is first requested, the server registers its HLS renditions and downloads every segment from YouTube in the background, whether or not a client is watching. The cache is `./cache` next to `app.py`, override with `MYTUBE_LIVE_CACHE_DIR`. It is wiped on startup.
 - A video that nobody has requested for 60 minutes (`IDLE_TTL` in `hls_cache.py`) is deleted. Total size is capped at 10 GiB (`MAX_BYTES`), and the least recently used videos are removed first.
-- The player's progress bar shows the mirror from `/api/hls/{id}/coverage`. Seeks inside the mirror are served from disk. A seek beyond it makes the server fetch that segment first.
+- The player's seekbar shows the mirror from `/api/hls/{id}/coverage` as its track colour: red is the played position, light grey is cached on the server, dark grey is not yet cached. Seeks inside the mirror are served from disk. A seek beyond it makes the server fetch that segment first.
 - Video is limited to H.264 renditions (up to 1080p), which is what the browser can decode for the mirror.
-- The cache stores signed YouTube URLs. When YouTube rejects one (HTTP 403/410), the server re-extracts the video.
+- The cache stores signed YouTube URLs. When YouTube rejects one (HTTP 401/403/410), the server re-extracts the video, at most once every 30 seconds per track.
+- The home screen shows the cache's size on disk from `/api/cache`. It reaches 0 once every video has expired.
+- If a track keeps failing, its downloads pause as a whole, starting at 2 seconds and doubling up to 30 seconds. One log line is printed per pause. The pause resets after the next successful segment.
 
 ## Notes
 

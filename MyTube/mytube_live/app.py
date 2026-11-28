@@ -895,4 +895,9 @@ def hls_coverage(
     return _hls.coverage(video_id, video_fmt["format_id"], audio_fmt["format_id"] if audio_fmt else None)
 
 
+@app.get("/api/cache")
+def cache_size():
+    return {"bytes": _hls.disk_bytes()}
+
+
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
