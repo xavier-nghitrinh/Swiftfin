@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>mytube_live PoC</title>
+<link rel="stylesheet" href="/css/style.css">
 <style>
   body { font-family: system-ui, sans-serif; margin: 0; background: #0f0f0f; color: #eee; }
   header { display: flex; gap: 16px; align-items: center; padding: 10px 16px; background: #1b1b1b; flex-wrap: wrap; }
@@ -21,7 +22,8 @@
   .card .m + .m { padding-bottom: 8px; }
   .more { text-align: center; margin: 16px 0; }
   .more button { padding: 8px 20px; }
-  video { width: 100%; max-height: 70vh; background: #000; }
+  #cover-bar { position: relative; height: 4px; margin: 0 8px 6px; background: rgba(255, 255, 255, 0.18); border-radius: 2px; overflow: hidden; }
+  #cover-bar span { position: absolute; top: 0; bottom: 0; background: rgba(255, 255, 255, 0.6); }
   .status { color: #aaa; margin: 8px 0; }
   .err { color: #ff7a7a; }
   #player { margin-bottom: 16px; }
@@ -44,20 +46,110 @@
 </header>
 <main>
   <section id="player" hidden>
-    <h2 id="v-title"></h2>
-    <div class="status" id="v-meta"></div>
-    <video id="video" controls playsinline></video>
+    <div class="player-container" id="player-container">
+      <div class="double-tap-indicator double-tap-left" id="double-tap-left" style="display: none;">
+        <div class="double-tap-content">
+          <div class="double-tap-arrows">
+            <svg class="arrow arrow-1" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+            <svg class="arrow arrow-2" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+            <svg class="arrow arrow-3" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+          </div>
+        </div>
+      </div>
+
+      <div class="double-tap-indicator double-tap-right" id="double-tap-right" style="display: none;">
+        <div class="double-tap-content">
+          <div class="double-tap-arrows">
+            <svg class="arrow arrow-1" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
+            <svg class="arrow arrow-2" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
+            <svg class="arrow arrow-3" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
+          </div>
+        </div>
+      </div>
+
+      <div class="player-subtitle-overlay" id="player-subtitle-overlay"></div>
+
+      <svg width="0" height="0" style="position: absolute;" aria-hidden="true" focusable="false">
+        <filter id="shadow-boost-filter" color-interpolation-filters="sRGB">
+          <feComponentTransfer>
+            <feFuncR type="gamma" amplitude="1" exponent="1" offset="0"/>
+            <feFuncG type="gamma" amplitude="1" exponent="1" offset="0"/>
+            <feFuncB type="gamma" amplitude="1" exponent="1" offset="0"/>
+          </feComponentTransfer>
+        </filter>
+      </svg>
+
+      <video id="video-player" playsinline webkit-playsinline x-webkit-airplay="allow" preload="auto" controlslist="nodownload noplaybackrate nofullscreen" oncontextmenu="return false;"></video>
+
+      <div class="player-overlay show" id="player-overlay">
+        <div class="player-center-zone" id="player-center-zone"></div>
+
+        <div class="overlay-bottom" id="player-bottom-bar">
+          <div class="seekbar-container">
+            <input type="range" class="seekbar" id="player-seekbar" min="0" max="100" value="0" step="0.1">
+          </div>
+          <div id="cover-bar"></div>
+          <div class="controls-row">
+            <div class="controls-left">
+              <button class="btn-icon" id="player-play-btn" title="Play/Pause (k)">
+                <svg id="play-pause-icon" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+              </button>
+              <span class="time-display" id="player-time-display">0:00 / 0:00</span>
+            </div>
+
+            <div class="controls-right">
+              <button class="btn-icon" id="player-quality-btn" title="Quality / Bitrate">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+              </button>
+              <button class="btn-icon" id="player-audio-btn" title="Audio Track">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v9.28c-.47-.17-.97-.28-1.5-.28C8.01 12 6 14.01 6 16.5S8.01 21 10.5 21c2.31 0 4.2-1.75 4.45-4H15V6h4V3h-7z"/></svg>
+              </button>
+              <button class="btn-icon" id="player-sub-btn" title="Subtitles">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M19 4H5c-1.11 0-2 .9-2 2v12c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm-8 7H9.5v-.5h-2v3h2V13H11v1c0 .55-.45 1-1 1H7c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v1zm7 0h-1.5v-.5h-2v3h2V13H18v1c0 .55-.45 1-1 1h-3c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v1z"/></svg>
+              </button>
+              <button class="btn-icon" id="player-speed-btn" title="Playback Speed">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.28-10.43zM10.59 15.41a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z"/></svg>
+              </button>
+              <button class="btn-icon" id="player-shadow-btn" title="Shadow Boost (dark details)">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 15.31L23.31 12 20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69zM12 18V6c3.31 0 6 2.69 6 6s-2.69 6-6 6z"/></svg>
+              </button>
+              <button class="btn-icon" id="player-cast-btn" title="AirPlay / External Display" style="display: none;">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M6 22h12l-6-6-6 6zM21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h4v-2H3V5h18v12h-4v2h4c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z"/></svg>
+              </button>
+              <button class="btn-icon" id="player-fullscreen-btn" title="Fullscreen (f)">
+                <svg id="fullscreen-icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="dropdown-menu" id="quality-menu"></div>
+        <div class="dropdown-menu" id="audio-menu"></div>
+        <div class="dropdown-menu" id="sub-menu"></div>
+        <div class="dropdown-menu" id="speed-menu">
+          <div class="menu-item selected" data-speed="1.0">Normal (1.0x)</div>
+          <div class="menu-item" data-speed="1.25">1.25x</div>
+          <div class="menu-item" data-speed="1.5">1.5x</div>
+          <div class="menu-item" data-speed="1.75">1.75x</div>
+          <div class="menu-item" data-speed="2.0">2.0x</div>
+        </div>
+        <div class="dropdown-menu" id="shadow-menu">
+          <div class="menu-item selected" data-level="off">Off</div>
+          <div class="menu-item" data-level="low">Low</div>
+          <div class="menu-item" data-level="medium">Medium</div>
+          <div class="menu-item" data-level="high">High</div>
+        </div>
+      </div>
+    </div>
+    <div class="player-data-usage" id="player-data-usage">Data used: 0.0 MB</div>
     <div class="controls">
-      <label>Quality <select id="quality"></select></label>
-      <label>Audio <select id="audio"></select></label>
-      <label>Subtitles <select id="subs"></select></label>
       <label>Start at (s) <input id="jump" type="number" min="0" step="1" value="0" style="width:80px"></label>
       <button id="jump-go">Go</button>
     </div>
-    <div class="status" id="p-status"></div>
-  <div class="status" id="p-pull"></div>
+    <div class="status" id="cover-text"></div>
     <div class="err" id="p-error" style="white-space: pre-wrap"></div>
-    <div class="status" id="sub-sample" style="white-space: pre-wrap"></div>
+    <h2 id="v-title"></h2>
+    <div class="status" id="v-meta"></div>
     <div class="desc" id="v-desc"></div>
     <h3>Up next</h3>
     <div class="status" id="upnext-msg"></div>
@@ -90,10 +182,12 @@
   </section>
 </main>
 
+<script src="/js/hls.min.js"></script>
+<script src="/js/player.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
-const video = $('video');
-let cur = null; // {id, meta, height, audio, sub, start}
+// Metadata and selection of the open video. Set once metadata arrives.
+let current = null;
 let lastQuery = '';
 let channelRef = '';
 let channelQ = '';
@@ -106,7 +200,7 @@ const fmtDur = (s) => {
   return (h ? `${h}:${String(m).padStart(2, '0')}` : `${m}`) + `:${String(x).padStart(2, '0')}`;
 };
 
-async function api(path, params = {}) {
+async function getJson(path, params = {}) {
   const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== '' && v != null));
   const r = await fetch(`${path}?${qs}`);
   if (!r.ok) {
@@ -255,7 +349,7 @@ window.addEventListener('scroll', maybeAutoLoad, { passive: true });
 window.addEventListener('resize', maybeAutoLoad);
 
 const searchFeed = createFeed({
-  fetchPage: (p) => api('/api/search', p),
+  fetchPage: (p) => getJson('/api/search', p),
   grid: $('search-grid'),
   more: $('search-more'),
   msg: $('search-msg'),
@@ -264,7 +358,7 @@ const searchFeed = createFeed({
 });
 
 const channelFeed = createFeed({
-  fetchPage: (p) => api(p.q ? '/api/channel/search' : '/api/channel', p),
+  fetchPage: (p) => getJson(p.q ? '/api/channel/search' : '/api/channel', p),
   grid: $('channel-grid'),
   more: $('channel-more'),
   msg: $('channel-msg'),
@@ -294,7 +388,7 @@ async function loadChannelChips(q) {
   chips.hidden = true;
   chips.innerHTML = '';
   try {
-    const r = await api('/api/search/channels', { q });
+    const r = await getJson('/api/search/channels', { q });
     if (q === lastQuery) renderChannels(chips, r.channels);
   } catch (_) {}
 }
@@ -361,7 +455,7 @@ async function loadUpNext(id) {
   $('upnext').innerHTML = '';
   msg.textContent = 'Loading...';
   try {
-    const r = await api(`/api/related/${encodeURIComponent(id)}`);
+    const r = await getJson(`/api/related/${encodeURIComponent(id)}`);
     if (playingId !== id) return;
     $('upnext').innerHTML = cardsHtml(r.videos);
     msg.textContent = r.videos.length ? '' : 'No suggestions found';
@@ -370,227 +464,167 @@ async function loadUpNext(id) {
   }
 }
 
-// Detach the current stream immediately so the old video doesn't keep playing while the next one is prepared.
-function stopPlayback() {
-  stopPullMonitor();
-  video.pause();
-  video.removeAttribute('src');
-  video.load();
+// The MyTube player (static/js/player.js) asks this object for each stream and progress report.
+// Both calls are answered from the metadata already loaded here.
+const api = {
+  async getPlayback(videoId, audioIndex, qualityKey) {
+    if (!current || current.id !== videoId) return null;
+    current.height = Number(qualityKey) || current.height;
+    current.audioIndex = audioIndex;
+    return playbackFor(current.meta, current.height, audioIndex);
+  },
+  async reportProgress() { return null; },
+};
+
+const qualityItems = (qualities) => qualities.map((q) => ({
+  id: String(q.height),
+  label: `${q.height}p${q.fps > 30 ? q.fps : ''}`,
+}));
+const audioItems = (tracks) => tracks.map((t, i) => ({
+  index: i,
+  title: t.label || t.language || `Track ${i + 1}`,
+  language: t.language || '',
+}));
+const subtitleItems = (videoId, subs) => subs.map((s, i) => ({
+  index: i,
+  title: s.name + (s.auto ? ' (auto)' : ''),
+  language: s.lang,
+  url: `/api/video/${encodeURIComponent(videoId)}/subtitle?${new URLSearchParams({ lang: s.lang, auto: s.auto, start: 0 })}`,
+}));
+
+// Same default as the server: the highest height at or under 1080, else the lowest.
+const pickHeight = (qualities) => (qualities.find((q) => q.height <= 1080) || qualities[qualities.length - 1] || {}).height || 1080;
+
+function playbackFor(meta, height, audioIndex) {
+  const audio = meta.audio_tracks[audioIndex];
+  const params = new URLSearchParams({ height });
+  if (audio) params.set('audio', audio.format_id);
+  return {
+    video_id: meta.id,
+    hls_url: `/api/hls/${encodeURIComponent(meta.id)}/master.m3u8?${params}`,
+    use_hls: true,
+    current_quality: String(height),
+    qualities: qualityItems(meta.qualities),
+    selected_audio_index: audioIndex,
+    audio_tracks: audioItems(meta.audio_tracks),
+    subtitles: subtitleItems(meta.id, meta.subtitles),
+    playback_position: 0,
+    watched: false,
+  };
 }
 
-// Polls how far the server has read from YouTube and compares it with the player position.
-let pullTimer = null;
+// Server cache strip. It polls every 2s, so the bar grows while the server pulls from YouTube.
+let coverageTimer = null;
+let coverageBusy = false;
 
-function stopPullMonitor() {
-  clearInterval(pullTimer);
-  pullTimer = null;
-  $('p-pull').textContent = '';
+function stopCoverage() {
+  clearInterval(coverageTimer);
+  coverageTimer = null;
+  $('cover-bar').innerHTML = '';
+  $('cover-text').textContent = '';
 }
 
-function startPullMonitor(sid) {
-  stopPullMonitor();
+function renderCoverage(c) {
+  if (!c.duration) {
+    $('cover-bar').innerHTML = '';
+    $('cover-text').textContent = 'Server cache: starting...';
+    return;
+  }
+  $('cover-bar').innerHTML = c.ranges
+    .map(([s, e]) => `<span style="left:${(s / c.duration) * 100}%;width:${((e - s) / c.duration) * 100}%"></span>`)
+    .join('');
+  const cached = c.ranges.reduce((sum, [s, e]) => sum + (e - s), 0);
+  const pos = Player.getCurrentTime();
+  const run = c.ranges.find(([s, e]) => pos >= s && pos < e);
+  const ahead = run ? `${fmtDur(run[1] - pos)} cached ahead of playhead` : 'playhead not cached';
+  $('cover-text').textContent = `Server cached ${fmtDur(cached)} of ${fmtDur(c.duration)} (${Math.round((cached / c.duration) * 100)}%) · ${ahead}`;
+}
+
+function startCoverage(id) {
+  stopCoverage();
   const tick = async () => {
-    const res = await fetch(`/api/pull/${sid}`);
-    // 404 is expected until the server has finished extraction and started ffmpeg, so keep polling.
-    if (res.status === 404) {
-      $('p-pull').textContent = 'Server pulling from YouTube: waiting for extraction to finish…';
-      return;
-    }
-    if (!res.ok) return stopPullMonitor();
-    const p = await res.json();
-    const lead = p.pulled - currentPos();
-    const leadText = lead >= 0 ? `${fmtDur(lead)} ahead of` : `${fmtDur(-lead)} behind`;
-    $('p-pull').textContent = `Server pulled from YouTube up to ${fmtDur(p.pulled)}${p.done ? ' (finished)' : ''} · ${leadText} playback`;
-    if (p.done) {
-      clearInterval(pullTimer);
-      pullTimer = null;
+    if (coverageBusy || !current || current.id !== id) return;
+    coverageBusy = true;
+    try {
+      const audio = current.meta.audio_tracks[current.audioIndex];
+      const c = await getJson(`/api/hls/${encodeURIComponent(id)}/coverage`, {
+        height: current.height,
+        audio: audio ? audio.format_id : '',
+      });
+      if (playingId === id) renderCoverage(c);
+    } catch (_) {} finally {
+      coverageBusy = false;
     }
   };
-  pullTimer = setInterval(tick, 1000);
+  coverageTimer = setInterval(tick, 2000);
   tick();
 }
 
-async function openVideo(id) {
+function openVideo(id) {
   playingId = id;
-  stopPlayback();
+  current = null;
+  stopCoverage();
   $('player').hidden = false;
   $('player').scrollIntoView();
-  $('p-status').textContent = 'Loading...';
   $('p-error').textContent = '';
-  $('quality').innerHTML = '';
-  $('audio').innerHTML = '';
-  $('subs').innerHTML = '<option value="">Off</option>';
+  $('v-title').textContent = '';
+  $('v-meta').innerHTML = '';
+  $('v-desc').textContent = '';
   $('jump').value = 0;
-  cur = { id, meta: null, height: null, audio: null, start: 0 };
   loadUpNext(id);
-  // The stream uses the server defaults, so it does not wait for metadata. The selects fill in when it arrives.
-  load(0);
+  // Start on the server defaults at once. Metadata loads in parallel and only fills in the menus.
+  Player.startPlayback({
+    video_id: id,
+    hls_url: `/api/hls/${encodeURIComponent(id)}/master.m3u8`,
+    use_hls: true,
+    current_quality: '',
+    qualities: [],
+    audio_tracks: [],
+    subtitles: [],
+    playback_position: 0,
+    watched: false,
+  });
+  loadMeta(id);
+}
+
+async function loadMeta(id) {
   try {
-    const meta = await api(`/api/video/${id}`);
+    const meta = await getJson(`/api/video/${encodeURIComponent(id)}`);
     if (playingId !== id) return;
-    applyMeta(meta);
+    const audioIndex = Math.max(0, meta.audio_tracks.findIndex((t) => t.format_id === meta.default_audio));
+    current = { id, meta, height: pickHeight(meta.qualities), audioIndex };
+    $('v-title').textContent = meta.title;
+    $('v-meta').innerHTML = videoMetaHtml(meta);
+    $('v-desc').textContent = meta.description;
+    // The stream already runs on these defaults, so filling the menus does not reload it.
+    Player.currentQuality = String(current.height);
+    Player.buildQualityMenu(qualityItems(meta.qualities), Player.currentQuality);
+    Player.buildAudioMenu(audioItems(meta.audio_tracks), audioIndex);
+    Player.buildSubMenu(subtitleItems(id, meta.subtitles));
+    startCoverage(id);
   } catch (e) {
     if (playingId === id) showError($('p-error'), e);
   }
 }
 
-function applyMeta(meta) {
-  cur.meta = meta;
-  $('v-title').textContent = meta.title;
-  $('v-meta').innerHTML = videoMetaHtml(meta);
-  $('v-desc').textContent = meta.description;
-
-  const qualities = meta.qualities;
-    const preferred = qualities.find((q) => q.height <= 1080) || qualities[qualities.length - 1];
-    $('quality').innerHTML = qualities.length
-      ? qualities.map((q) => `<option value="${q.height}">${q.height}p${q.fps && q.fps > 30 ? q.fps : ''}</option>`).join('')
-      : '<option value="360">360p (muxed)</option>';
-    if (preferred) $('quality').value = preferred.height;
-
-    const tracks = meta.audio_tracks;
-    $('audio').innerHTML = tracks.length
-      ? tracks.map((t) => `<option value="${esc(t.format_id)}">${esc(t.label)}${t.language ? ` [${esc(t.language)}]` : ''}${t.abr ? ` ${Math.round(t.abr)}kbps` : ''}</option>`).join('')
-      : '<option value="">(no audio tracks)</option>';
-    const hasLabel = (t, word) => (t.label || '').toLowerCase().includes(word);
-    const defaultTrack = tracks.find((t) => hasLabel(t, 'original') && hasLabel(t, 'medium'))
-      || tracks.find((t) => hasLabel(t, 'medium'))
-      || tracks[0];
-    if (defaultTrack) $('audio').value = defaultTrack.format_id;
-
-    const manual = meta.subtitles.filter((s) => !s.auto);
-    const auto = meta.subtitles.filter((s) => s.auto);
-    const opt = (s) => `<option value="${s.auto ? 'a' : 'm'}:${esc(s.lang)}">${esc(s.name)} [${esc(s.lang)}]</option>`;
-    $('subs').innerHTML = '<option value="">Off</option>'
-      + (manual.length ? `<optgroup label="Manual (${manual.length})">${manual.map(opt).join('')}</optgroup>` : '')
-      + (auto.length ? `<optgroup label="Auto-generated (${auto.length})">${auto.map(opt).join('')}</optgroup>` : '');
-}
-
-function currentPos() { return cur.start + (video.currentTime || 0); }
-
-function playerError(text) { $('p-error').textContent = text; }
-
-video.addEventListener('error', async () => {
-  if (!cur || !video.getAttribute('src')) return;
-  const err = video.error;
-  const summary = `Playback failed: ${MEDIA_ERRORS[err?.code] || 'unknown error'}${err?.message ? ` (${err.message})` : ''}`;
-  playerError(summary);
-  const problem = await serverProblem(video.src);
-  playerError(problem
+// Native media errors only come from the browser fallback path (Safari, which plays hls_url directly).
+// hls.js errors stay in the console.
+$('video-player').addEventListener('error', async () => {
+  const video = $('video-player');
+  if (!video.error || !playingId) return;
+  const summary = `Playback failed: ${MEDIA_ERRORS[video.error.code] || 'unknown error'}`;
+  $('p-error').textContent = summary;
+  const src = video.currentSrc;
+  if (!src.startsWith(location.origin)) return;
+  const problem = await serverProblem(src);
+  $('p-error').textContent = problem
     ? `${summary}\nServer: ${problem}`
-    : `${summary}\nServer stream responded OK, so the browser could not decode it.`);
+    : `${summary}\nServer responded OK, so the browser could not decode it.`;
 });
 
-function selectedSubtitle() {
-  const v = $('subs').value;
-  if (!v) return null;
-  return { auto: v[0] === 'a', lang: v.slice(2) };
-}
+$('jump-go').onclick = () => Player.seekTo(Math.max(0, Number($('jump').value) || 0));
 
-function parseVttLines(text, max) {
-  const out = [];
-  for (const block of text.replace(/\r/g, '').split(/\n\s*\n/)) {
-    const rows = block.split('\n');
-    const arrow = rows.findIndex((l) => l.includes('-->'));
-    if (arrow < 0) continue;
-    const line = rows.slice(arrow + 1).map((l) => l.replace(/<[^>]+>/g, '').trim()).filter(Boolean).join(' ');
-    if (line && out[out.length - 1] !== line) out.push(line);
-    if (out.length >= max) break;
-  }
-  return out;
-}
-
-async function showSubtitleSample(sub) {
-  const box = $('sub-sample');
-  box.textContent = '';
-  if (!sub || !cur) return;
-  const id = cur.id;
-  box.textContent = 'Subtitle sample: loading...';
-  try {
-    const qs = new URLSearchParams({ lang: sub.lang, auto: sub.auto, start: 0 });
-    const res = await fetch(`/api/video/${id}/subtitle?${qs}`);
-    if (!cur || cur.id !== id) return;
-    if (!res.ok) {
-      const body = await res.text();
-      let msg = body;
-      try { msg = JSON.parse(body).detail || body; } catch {}
-      box.textContent = `Subtitle sample unavailable: ${msg}`;
-      return;
-    }
-    const lines = parseVttLines(await res.text(), 3);
-    box.textContent = lines.length
-      ? `Subtitle sample:\n${lines.join('\n')}`
-      : 'Subtitle sample unavailable: no cues in file';
-  } catch (e) {
-    if (cur && cur.id === id) box.textContent = `Subtitle sample unavailable: ${e.message}`;
-  }
-}
-
-function setTrack() {
-  video.querySelectorAll('track').forEach((t) => t.remove());
-  const sub = selectedSubtitle();
-  showSubtitleSample(sub);
-  if (!sub) return;
-  const t = document.createElement('track');
-  t.kind = 'subtitles';
-  t.default = true;
-  t.srclang = sub.lang;
-  t.label = $('subs').selectedOptions[0].textContent;
-  const qs = new URLSearchParams({ lang: sub.lang, auto: sub.auto, start: cur.start });
-  t.src = `/api/video/${cur.id}/subtitle?${qs}`;
-  t.addEventListener('load', () => { t.track.mode = 'showing'; });
-  t.addEventListener('error', async () => {
-    playerError(`Subtitle failed: ${await serverProblem(t.src) || 'unknown error'}`);
-  });
-  video.appendChild(t);
-}
-
-let loadToken = 0;
-
-async function load(start) {
-  const token = ++loadToken;
-  const id = cur.id;
-  // Empty selects (metadata not loaded yet) leave height and audio out, so the server picks its defaults.
-  const height = Number($('quality').value) || null;
-  const audio = $('audio').value || null;
-  const label = height ? `${height}p` : 'default quality';
-  playerError('');
-  stopPlayback();
-  $('p-status').textContent = `Loading ${fmtDur(start)} · ${label}...`;
-  let streamStart = start;
-  if (start > 0) {
-    // The server copies video from a keyframe, so the stream must begin on the keyframe at or before `start`.
-    const keyParams = new URLSearchParams({ start: start.toFixed(3) });
-    if (height) keyParams.set('height', height);
-    const res = await fetch(`/api/keyframe/${id}?${keyParams}`);
-    if (token !== loadToken) return;
-    if (!res.ok) {
-      playerError(`Seek failed: ${await res.text()}`);
-      return;
-    }
-    streamStart = (await res.json()).start;
-  }
-  if (token !== loadToken) return;
-  cur.start = streamStart;
-  cur.height = height;
-  cur.audio = audio;
-  const qs = new URLSearchParams({ start: streamStart.toFixed(3) });
-  if (height) qs.set('height', height);
-  if (audio) qs.set('audio', audio);
-  // Random id so the page can poll this stream's pull progress; crypto.randomUUID is unavailable off localhost.
-  const sid = Math.random().toString(36).slice(2) + Date.now().toString(36);
-  qs.set('sid', sid);
-  video.src = `/api/stream/${id}?${qs}`;
-  video.play().catch(() => {});
-  startPullMonitor(sid);
-  setTrack();
-  const audioLabel = $('audio').selectedOptions[0]?.textContent || 'default audio';
-  $('p-status').textContent = `Playing at ${fmtDur(start)} · ${label} · audio: ${audioLabel}`;
-}
-
-$('quality').onchange = () => cur && load(currentPos());
-$('audio').onchange = () => cur && load(currentPos());
-$('subs').onchange = () => cur && setTrack();
-$('jump-go').onclick = () => cur && load(Math.max(0, Number($('jump').value) || 0));
+Player.init();
 </script>
 </body>
 </html>

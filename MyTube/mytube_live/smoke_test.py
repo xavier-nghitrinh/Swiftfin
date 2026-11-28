@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 import urllib.parse
 import urllib.request
@@ -27,7 +28,7 @@ def check(name, ok, detail=""):
 results = []
 
 health = get_json("/api/health")
-results.append(check("health", health["ok"] and health["ffmpeg"], f"yt-dlp {health['yt_dlp']} cookies={health['cookies']}"))
+results.append(check("health", health["ok"], f"yt-dlp {health['yt_dlp']} cookies={health['cookies']}"))
 
 chan = get_json("/api/channel", ref=CHANNEL, limit=10)
 videos = chan["videos"]
@@ -78,20 +79,24 @@ if meta["subtitles"]:
     except Exception as e:
         results.append(check("subtitle VTT with offset", False, f"{sub['lang']}: {e}"))
 
-def head_bytes(path, n=400000, **params):
-    url = BASE + path + "?" + urllib.parse.urlencode(params)
-    with urllib.request.urlopen(url, timeout=TIMEOUT) as r:
-        return r.read(n), r.headers.get("Content-Type")
+master = get(f"/api/hls/{vid}/master.m3u8")[0].decode()
+video_uri = master.split("#EXT-X-STREAM-INF:")[1].splitlines()[1]
+video_track = video_uri.split("/")[1]
+height = re.search(r"RESOLUTION=\d+x(\d+)", master).group(1)
+results.append(check("hls master playlist", "#EXT-X-STREAM-INF" in master, f"video {video_track} {height}p"))
 
+audio_ids = list(dict.fromkeys([t["format_id"] for t in meta["audio_tracks"][:2]] + [meta["default_audio"]]))
+for fmt_id in audio_ids:
+    playlist = get(f"/api/hls/{vid}/tracks/{fmt_id}/index.m3u8")[0].decode()
+    segment = get(f"/api/hls/{vid}/tracks/{fmt_id}/0.ts")[0]
+    results.append(check(f"audio track {fmt_id} is ID3 + ADTS", playlist.endswith("#EXT-X-ENDLIST\n") and segment[:3] == b"ID3", ""))
 
-for track in meta["audio_tracks"][:2]:
-    head, ctype = head_bytes(f"/api/stream/{vid}", height=360, audio=track["format_id"], start=0)
-    results.append(check(f"stream with audio {track['format_id']}", head[4:8] == b"ftyp" and ctype == "video/mp4", f"{track['label']}"))
+playlist = get(f"/api/hls/{vid}/tracks/{video_track}/index.m3u8")[0].decode()
+segment = get(f"/api/hls/{vid}/tracks/{video_track}/0.ts")[0]
+results.append(check("video segment is MPEG-TS", playlist.endswith("#EXT-X-ENDLIST\n") and segment[0] == 0x47, f"{len(segment)} bytes"))
 
-height = meta["qualities"][0]["height"] if meta["qualities"] else 360
-for h in (height, 360):
-    head, ctype = head_bytes(f"/api/stream/{vid}", height=h, start=60)
-    results.append(check(f"stream {h}p from 60s", head[4:8] == b"ftyp" and ctype == "video/mp4", f"{len(head)} bytes"))
+coverage = get_json(f"/api/hls/{vid}/coverage", height=height, audio=meta["default_audio"])
+results.append(check("coverage reports the mirror", bool(coverage["duration"] > 0 and coverage["ranges"] and coverage["ranges"][0][0] == 0), str(coverage)[:120]))
 
 print(f"\n{sum(results)}/{len(results)} checks passed")
 sys.exit(0 if all(results) else 1)

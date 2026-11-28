@@ -1,13 +1,10 @@
-import asyncio
 import json
 import os
 import re
 import shutil
-import subprocess
 import threading
 import time
 import urllib.request
-from collections import deque
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,12 +13,14 @@ from urllib.parse import quote_plus, urlparse
 
 import yt_dlp
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from hls_cache import M3U8, HlsCache, master_playlist
 
 STATIC_DIR = Path(__file__).parent / "static"
 COOKIE_SOURCE = os.environ.get("MYTUBE_LIVE_COOKIES", "")
 COOKIE_JAR = os.environ.get("MYTUBE_LIVE_COOKIE_JAR") or str(Path(__file__).parent / "cookies-jar.txt")
+CACHE_DIR = Path(os.environ.get("MYTUBE_LIVE_CACHE_DIR") or Path(__file__).parent / "cache")
 CACHE_TTL = 20 * 60
 CHANNEL_SUFFIX = re.compile(r"/(videos|shorts|streams|featured)/?$")
 VTT_TIME = re.compile(r"((?:\d+:)?\d{2}:\d{2}[.,]\d{3})\s+-->\s+((?:\d+:)?\d{2}:\d{2}[.,]\d{3})(.*)")
@@ -103,7 +102,7 @@ app = FastAPI(title="mytube_live", version="0.1.0")
 _video_cache: dict[str, tuple[float, dict]] = {}
 _cache_lock = threading.Lock()
 _info_locks: dict[str, threading.Lock] = {}
-# Used when a stream or keyframe request has no height. The player's metadata pick must match this.
+# Used when an HLS master request has no height. The player's default quality must match this.
 DEFAULT_HEIGHT = 1080
 # yt-dlp rewrites the cookie jar when a YoutubeDL instance closes, so instances touching it must not overlap.
 _jar_lock = threading.RLock()
@@ -175,14 +174,15 @@ def _cached_info(video_id: str) -> dict | None:
     return None
 
 
-def _video_info(video_id: str, use_cookies: bool = True) -> dict:
-    # Metadata and the stream request can arrive together, so one extraction per video runs while the others wait.
-    if (hit := _cached_info(video_id)) is not None:
+def _video_info(video_id: str, use_cookies: bool = True, fresh: bool = False) -> dict:
+    # Metadata and the playlist request can arrive together, so one extraction per video runs while the others wait.
+    # `fresh` skips the cache, because a segment URL that YouTube rejected needs a new extraction.
+    if not fresh and (hit := _cached_info(video_id)) is not None:
         return hit
     with _cache_lock:
         lock = _info_locks.setdefault(video_id, threading.Lock())
     with lock:
-        if (hit := _cached_info(video_id)) is not None:
+        if not fresh and (hit := _cached_info(video_id)) is not None:
             return hit
         info = _extract(f"https://www.youtube.com/watch?v={video_id}", use_cookies, noplaylist=True)
         if not info.get("id"):
@@ -572,6 +572,10 @@ def _channel_base(ref: str) -> str:
     return f"https://www.youtube.com/{ref if ref.startswith('@') else '@' + ref}"
 
 
+def _is_hls(f: dict) -> bool:
+    return str(f.get("protocol") or "").startswith("m3u8")
+
+
 def _is_video_only(f: dict) -> bool:
     return bool(f.get("height")) and f.get("vcodec") not in (None, "none") and f.get("acodec") == "none" \
         and str(f.get("vcodec")).startswith(("avc1", "h264"))
@@ -582,12 +586,15 @@ def _is_muxed(f: dict) -> bool:
 
 
 def _is_audio_only(f: dict) -> bool:
-    return f.get("acodec") not in (None, "none") and f.get("vcodec") == "none"
+    # HLS audio renditions report vcodec "none" with no acodec, so they are matched on the protocol.
+    return _is_hls(f) and f.get("vcodec") == "none"
 
 
 def _video_candidates(formats: list[dict]) -> list[dict]:
-    # Muxed 360p is the only H.264 option on some videos, so it is the fallback.
-    return [f for f in formats if _is_video_only(f)] or [f for f in formats if _is_muxed(f)]
+    # Only HLS renditions are cached. A muxed rendition carries its own audio, so it is the fallback for videos with
+    # no H.264 video-only rendition.
+    hls = [f for f in formats if _is_hls(f)]
+    return [f for f in hls if _is_video_only(f)] or [f for f in hls if _is_muxed(f)]
 
 
 def _pick_video(formats: list[dict], height: int) -> dict | None:
@@ -618,11 +625,13 @@ def _audio_tracks(formats: list[dict]) -> list[dict]:
 
 
 def _default_audio_id(tracks: list[dict]) -> str | None:
-    # Original + medium, then medium, then the first track. The player's audio pick must follow the same order.
+    # Original + medium, then medium, then the first track. The HLS labels have no "medium", so the first track
+    # is preceded by "original", which keeps the dub from being picked on multi-language videos.
     def has(t: dict, word: str) -> bool:
         return word in (t["label"] or "").lower()
     pick = (next((t for t in tracks if has(t, "original") and has(t, "medium")), None)
             or next((t for t in tracks if has(t, "medium")), None)
+            or next((t for t in tracks if has(t, "original")), None)
             or (tracks[0] if tracks else None))
     return pick["format_id"] if pick else None
 
@@ -681,37 +690,11 @@ def _shift_vtt(text: str, offset: float) -> str:
     return "\n\n".join(out) + "\n"
 
 
-def _headers_arg(fmt: dict) -> str:
-    return "".join(f"{k}: {v}\r\n" for k, v in (fmt.get("http_headers") or {}).items())
-
-
-# Pull progress per client stream id: how far ffmpeg has read from YouTube, in media seconds.
-_pulls: dict[str, dict] = {}
-_PULLS_MAX = 64
-_FFMPEG_PROGRESS_KEYS = {"frame", "fps", "bitrate", "total_size", "out_time_us", "out_time_ms", "out_time", "dup_frames", "drop_frames", "speed", "progress"}
-
-
-def _drain_stderr(proc: subprocess.Popen, tail: deque, progress: dict | None = None) -> None:
-    for raw in iter(proc.stderr.readline, b""):
-        line = raw.decode("utf-8", "replace").rstrip()
-        if not line:
-            continue
-        key, _, value = line.partition("=")
-        # Lines from `-progress pipe:2` are kept out of the error tail and console log.
-        if key in _FFMPEG_PROGRESS_KEYS or key.startswith("stream_"):
-            if progress is not None and key == "out_time_us" and value.isdigit():
-                progress["pulled"] = progress["start"] + int(value) / 1_000_000
-            continue
-        tail.append(line)
-        print(f"[ffmpeg {proc.pid}] {line}", flush=True)
-
-
 @app.get("/api/health")
 def health():
     return {
         "ok": True,
         "cookies": HAS_COOKIES,
-        "ffmpeg": shutil.which("ffmpeg") is not None,
         "yt_dlp": yt_dlp.version.__version__,
     }
 
@@ -794,6 +777,7 @@ def video(video_id: str):
     info = _video_info(video_id)
     formats = info.get("formats") or []
     candidates = _video_candidates(formats)
+    audio_tracks = _audio_tracks(formats)
     heights = {}
     for f in candidates:
         if f["height"] not in heights or (f.get("tbr") or 0) > (heights[f["height"]].get("tbr") or 0):
@@ -812,7 +796,8 @@ def video(video_id: str):
             {"height": h, "format_id": f["format_id"], "fps": f.get("fps"), "codec": f.get("vcodec")}
             for h, f in sorted(heights.items(), reverse=True)
         ],
-        "audio_tracks": _audio_tracks(formats),
+        "audio_tracks": audio_tracks,
+        "default_audio": _default_audio_id(audio_tracks),
         "subtitles": _subtitles(info),
     }
 
@@ -847,123 +832,67 @@ def subtitle(
     return Response(_shift_vtt(text, start), media_type="text/vtt; charset=utf-8")
 
 
-def _keyframes_around(fmt: dict, t: float) -> tuple[float, float | None]:
-    # Video is stream-copied, so it can only start on a keyframe: the keyframe at or before t and the next one.
-    lo = max(0.0, t - 20)
-    cmd = ["ffprobe", "-v", "error", "-headers", _headers_arg(fmt), "-select_streams", "v:0",
-           "-read_intervals", f"{lo:.3f}%{t + 60:.3f}",
-           "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", fmt["url"]]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-    if res.returncode != 0:
-        raise HTTPException(status_code=502, detail=res.stderr.strip() or "ffprobe failed")
-    keys = []
-    for line in res.stdout.splitlines():
-        pts, _, flags = line.partition(",")
-        try:
-            pts_val = float(pts)
-        except ValueError:
-            continue
-        if "K" in flags:
-            keys.append(pts_val)
-    prev = max((k for k in keys if k <= t), default=0.0)
-    nxt = min((k for k in keys if k > t), default=None)
-    return prev, nxt
+def _check_ids(video_id: str, fmt_id: str | None = None) -> None:
+    if not re.fullmatch(r"[\w-]{11}", video_id) or (fmt_id is not None and not re.fullmatch(r"[\w-]{1,32}", fmt_id)):
+        raise HTTPException(status_code=404, detail="Not found")
 
 
-@app.get("/api/keyframe/{video_id}")
-def keyframe(
-    video_id: str,
-    height: int | None = Query(None, ge=144, le=4320),
-    start: float = Query(0, ge=0),
-):
-    info = _video_info(video_id)
-    video_fmt = _pick_video(info.get("formats") or [], height or DEFAULT_HEIGHT)
-    if not video_fmt:
-        raise HTTPException(status_code=404, detail="No playable video format")
-    return {"start": _keyframes_around(video_fmt, start)[0] if start > 0 else 0.0}
+def _resolve_format(video_id: str, format_id: str, fresh: bool) -> dict:
+    formats = _video_info(video_id, fresh=fresh).get("formats") or []
+    fmt = next((f for f in formats if f.get("format_id") == format_id and _is_hls(f)), None)
+    if fmt is None:
+        raise HTTPException(status_code=404, detail="Format not found")
+    return fmt
 
 
-@app.get("/api/stream/{video_id}")
-def stream(
-    video_id: str,
-    height: int | None = Query(None, ge=144, le=4320),
-    audio: str | None = None,
-    start: float = Query(0, ge=0),
-    sid: str | None = Query(None, max_length=64),
-):
-    info = _video_info(video_id)
-    formats = info.get("formats") or []
+_hls = HlsCache(CACHE_DIR, _resolve_format)
+
+
+def _hls_selection(video_id: str, height: int | None, audio: str | None) -> tuple[dict, dict | None]:
+    _check_ids(video_id)
+    formats = _video_info(video_id).get("formats") or []
     video_fmt = _pick_video(formats, height or DEFAULT_HEIGHT)
     if not video_fmt:
-        raise HTTPException(status_code=404, detail="No playable video format")
-
-    audio_fmt = None
-    if video_fmt.get("acodec") in (None, "none"):
-        wanted = audio or _default_audio_id(_audio_tracks(formats))
-        audio_fmt = next((f for f in formats if _is_audio_only(f) and f["format_id"] == wanted), None)
-        if audio_fmt is None:
-            raise HTTPException(status_code=404, detail="Audio track not found")
-
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-progress", "pipe:2"]
-    audio_src = audio_fmt or video_fmt
-    if start > 0:
-        # Stream copy starts video on the keyframe ffmpeg picks for the seek, which can be one GOP early when the
-        # seek sits right on a keyframe. Seeking video mid-GOP makes it start on `key`, and audio starts on `key` too,
-        # so both tracks begin at the same point.
-        key, nxt = _keyframes_around(video_fmt, start)
-        video_seek = (key + nxt) / 2 if nxt is not None else key + 0.5
-        cmd += ["-ss", f"{video_seek:.3f}"]
-        start = key
-    cmd += ["-headers", _headers_arg(video_fmt), "-i", video_fmt["url"]]
-    if audio_fmt or start > 0:
-        cmd += (["-ss", f"{start:.3f}"] if start > 0 else [])
-        cmd += ["-headers", _headers_arg(audio_src), "-i", audio_src["url"]]
-        cmd += ["-map", "0:v:0", "-map", "1:a:0"]
-    else:
-        cmd += ["-map", "0:v:0", "-map", "0:a:0"]
-    cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k"]
-    cmd += ["-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"]
-
-    progress = None
-    if sid:
-        # `start` is the keyframe the stream begins on, so media time 0 in the stream is `start` on the timeline.
-        progress = {"video_id": video_id, "start": start, "pulled": start, "done": False}
-        _pulls[sid] = progress
-        while len(_pulls) > _PULLS_MAX:
-            _pulls.pop(next(iter(_pulls)))
-
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    stderr_tail: deque[str] = deque(maxlen=20)
-    threading.Thread(target=_drain_stderr, args=(proc, stderr_tail, progress), daemon=True).start()
-
-    # Read the first chunk before responding so an ffmpeg failure reaches the client as a 502 with its stderr.
-    first = proc.stdout.read1(65536)
-    if not first:
-        proc.wait()
-        detail = "\n".join(stderr_tail) or f"ffmpeg exited with code {proc.returncode}"
-        raise HTTPException(status_code=502, detail=detail)
-
-    async def chunks():
-        # Async so a client disconnect cancels the read and runs `finally`, which kills ffmpeg.
-        try:
-            yield first
-            while chunk := await asyncio.to_thread(proc.stdout.read1, 65536):
-                yield chunk
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-            proc.wait()
-            if progress is not None:
-                progress["done"] = True
-
-    return StreamingResponse(chunks(), media_type="video/mp4")
+        raise HTTPException(status_code=404, detail="No playable HLS video format")
+    if video_fmt.get("acodec") not in (None, "none"):
+        return video_fmt, None
+    wanted = audio or _default_audio_id(_audio_tracks(formats))
+    audio_fmt = next((f for f in formats if _is_audio_only(f) and f["format_id"] == wanted), None)
+    if audio_fmt is None:
+        raise HTTPException(status_code=404, detail="Audio track not found")
+    return video_fmt, audio_fmt
 
 
-@app.get("/api/pull/{sid}")
-def pull_progress(sid: str):
-    if (p := _pulls.get(sid)) is None:
-        raise HTTPException(status_code=404, detail="Unknown stream")
-    return {"video_id": p["video_id"], "pulled": round(p["pulled"], 2), "done": p["done"]}
+@app.get("/api/hls/{video_id}/master.m3u8")
+def hls_master(
+    video_id: str,
+    height: int | None = Query(None, ge=144, le=4320),
+    audio: str | None = Query(None, max_length=32),
+):
+    video_fmt, audio_fmt = _hls_selection(video_id, height, audio)
+    return Response(master_playlist(video_fmt, audio_fmt), media_type=M3U8)
+
+
+@app.get("/api/hls/{video_id}/tracks/{fmt_id}/index.m3u8")
+def hls_track_playlist(video_id: str, fmt_id: str):
+    _check_ids(video_id, fmt_id)
+    return Response(_hls.playlist(video_id, fmt_id), media_type=M3U8)
+
+
+@app.get("/api/hls/{video_id}/tracks/{fmt_id}/{idx:int}.ts")
+def hls_segment(video_id: str, fmt_id: str, idx: int):
+    _check_ids(video_id, fmt_id)
+    return FileResponse(_hls.segment(video_id, fmt_id, idx), media_type="video/mp2t")
+
+
+@app.get("/api/hls/{video_id}/coverage")
+def hls_coverage(
+    video_id: str,
+    height: int | None = Query(None, ge=144, le=4320),
+    audio: str | None = Query(None, max_length=32),
+):
+    video_fmt, audio_fmt = _hls_selection(video_id, height, audio)
+    return _hls.coverage(video_id, video_fmt["format_id"], audio_fmt["format_id"] if audio_fmt else None)
 
 
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

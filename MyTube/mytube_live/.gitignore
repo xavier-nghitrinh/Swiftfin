@@ -2,3 +2,4 @@
 cookies-jar.txt
 .venv/
 __pycache__/
+cache/

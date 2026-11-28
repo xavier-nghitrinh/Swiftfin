@@ -12,14 +12,15 @@ Capabilities under test:
 - play with quality selection
 - subtitle track selection (manual and auto-generated)
 - audio track selection. The default track is "original" + "medium" if available, then any "medium" track, then the first track
-- defaults match on server and client: quality is the highest height at or below 1080 (used when `height` is omitted from `/api/stream` or `/api/keyframe`), and audio uses the same rule above
-- playback starts without waiting for the metadata request. The stream still waits for yt-dlp extraction (about 5s cold), so the saving is one extra round trip, not the extraction time
-- the player shows "Server pulled from YouTube up to X", the duration ffmpeg has produced so far (from `/api/pull/{sid}`), and how far that is ahead of or behind playback. This is server progress, not the browser buffer bar, which only shows what the browser has received. Pulling pauses when the client stops reading and ffmpeg is killed when the client disconnects
+- defaults match on server and client: quality is the highest height at or below 1080 (`DEFAULT_HEIGHT` in `app.py`). Audio prefers "original" + "medium", then "medium", then "original", then the first track. YouTube's HLS labels never say "medium", so on most videos the default is the "original" track
+- playback starts from the HLS playlist without waiting for the metadata request. The first segment still waits for yt-dlp extraction (about 5s cold)
+- the whole video is mirrored in the background, whether or not anyone is watching. The progress bar shows what the server has, not what the browser has buffered. Seeks inside the mirror are instant. A seek beyond it waits for that segment to download
 
 ## Requirements
 
 - Python 3.10+
-- `ffmpeg` on PATH (used to mux video and audio and to fragment MP4 for streaming)
+- Playback uses the MyTube web player, copied unchanged from `../frontend` (`static/js/player.js`, `static/css/style.css`, `static/js/hls.min.js`), with hls.js
+- Playback is HLS only. yt-dlp lists the HLS renditions and the server serves YouTube's segments as they are. No ffmpeg is needed. H.264 tops out at 1080p, so higher resolutions are VP9 and aren't offered
 - A JavaScript runtime `deno` on PATH plus `yt-dlp-ejs` (in requirements.txt). Without them YouTube returns only image formats for some videos and the video endpoint fails with "Requested format is not available".
 
 ## Run
@@ -59,10 +60,17 @@ The jar is re-seeded from the export only when the jar is missing or the export 
 python smoke_test.py http://127.0.0.1:8100 @vtv24
 ```
 
+## Server cache
+
+- When a video is first requested, the server registers its HLS renditions and downloads every segment from YouTube in the background, whether or not a client is watching. The cache is `./cache` next to `app.py`, override with `MYTUBE_LIVE_CACHE_DIR`. It is wiped on startup.
+- A video that nobody has requested for 60 minutes (`IDLE_TTL` in `hls_cache.py`) is deleted. Total size is capped at 10 GiB (`MAX_BYTES`), and the least recently used videos are removed first.
+- The player's progress bar shows the mirror from `/api/hls/{id}/coverage`. Seeks inside the mirror are served from disk. A seek beyond it makes the server fetch that segment first.
+- Video is limited to H.264 renditions (up to 1080p), which is what the browser can decode for the mirror.
+- The cache stores signed YouTube URLs. When YouTube rejects one (HTTP 403/410), the server re-extracts the video.
+
 ## Notes
 
-- Streams are piped through the server (`/api/stream/{id}`), so they work even when the browser can't reach googlevideo directly. Bandwidth goes through the server.
-- The stream is not seekable on the server. Use "Start at" or change quality/audio to restart from a position. The native seek bar only works inside the buffered range.
+- The HLS playlists come from YouTube through the server, so the browser never talks to googlevideo directly. Bandwidth goes through the server.
 - Subtitles are fetched as WebVTT and their timestamps are shifted to match the start offset.
 - Known issue: YouTube's caption endpoint rate-limits (HTTP 429) the server IP after bursts of requests. The subtitle endpoint returns 502 in that case. Not fixed yet.
 
