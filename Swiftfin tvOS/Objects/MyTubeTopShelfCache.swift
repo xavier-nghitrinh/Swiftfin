@@ -58,23 +58,26 @@ enum MyTubeTopShelfCache {
     static func update(
         movies: MyTubeMoviesHome,
         shows: MyTubeShowsHome,
+        youTube: [MyTubeVideo],
         imageBaseURL: URL
     ) throws {
-        var entries = movies.continueWatching.compactMap { movie in
-            makeEntry(
-                id: movie.movieId,
-                title: movie.title,
-                jellyfinItemId: movie.jellyfinItemId,
-                imagePath: movie.backdropUrl ?? movie.posterUrl,
-                position: movie.playbackPosition,
-                duration: movie.duration,
-                updatedAt: movie.updatedAt,
-                imageBaseURL: imageBaseURL
-            )
-        }
+        var entries = movies.continueWatching
+            .filter { !$0.jellyfinItemId.isEmpty }
+            .compactMap { movie in
+                makeEntry(
+                    id: movie.movieId,
+                    title: movie.title,
+                    jellyfinItemId: movie.jellyfinItemId,
+                    imagePath: movie.backdropUrl ?? movie.posterUrl,
+                    position: movie.playbackPosition,
+                    duration: movie.duration,
+                    updatedAt: movie.updatedAt,
+                    imageBaseURL: imageBaseURL
+                )
+            }
 
         entries += shows.continueWatching.compactMap { show in
-            guard let episode = show.currentEpisode else { return nil }
+            guard let episode = show.currentEpisode, !episode.jellyfinItemId.isEmpty else { return nil }
             return makeEntry(
                 id: episode.episodeId,
                 title: "\(show.title) · \(episode.title)",
@@ -83,6 +86,20 @@ enum MyTubeTopShelfCache {
                 position: episode.playbackPosition,
                 duration: episode.duration,
                 updatedAt: episode.updatedAt,
+                imageBaseURL: imageBaseURL
+            )
+        }
+
+        // YouTube items have no Jellyfin ID; the deep link carries only the video ID.
+        entries += youTube.compactMap { video in
+            makeEntry(
+                id: video.videoId,
+                title: video.title,
+                jellyfinItemId: "",
+                imagePath: video.thumbnailUrl,
+                position: video.playbackPosition,
+                duration: video.duration,
+                updatedAt: video.watchedAt,
                 imageBaseURL: imageBaseURL
             )
         }
@@ -107,7 +124,7 @@ enum MyTubeTopShelfCache {
         updatedAt: String?,
         imageBaseURL: URL
     ) -> Candidate? {
-        guard !id.isEmpty, !jellyfinItemId.isEmpty,
+        guard !id.isEmpty,
               let imagePath, !imagePath.isEmpty,
               !imagePath.hasPrefix("data:image/"),
               let imageURL = URL(string: imagePath, relativeTo: imageBaseURL)?.absoluteURL else {

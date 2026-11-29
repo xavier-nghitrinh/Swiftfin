@@ -186,69 +186,6 @@ struct MyTubeFeedResponse: Codable, Sendable {
     }
 }
 
-// MARK: - Channel
-
-struct MyTubeChannel: Identifiable, Hashable, Codable, Sendable {
-
-    var id: String { channelId }
-
-    let channelId: String
-    let name: String
-    let thumbnailUrl: String?
-    let subscribed: Bool
-    let totalVideos: Int
-    let unwatchedCount: Int
-    let totalSizeBytes: Int64
-    let latestUploadDate: String?
-
-    enum CodingKeys: String, CodingKey {
-        case channelId = "channel_id"
-        case name
-        case thumbnailUrl = "thumbnail_url"
-        case subscribed
-        case totalVideos = "total_videos"
-        case unwatchedCount = "unwatched_count"
-        case totalSizeBytes = "total_size_bytes"
-        case latestUploadDate = "latest_upload_date"
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        channelId = try container.decode(String.self, forKey: .channelId)
-        name = (try? container.decode(String.self, forKey: .name)) ?? "Unknown Channel"
-        thumbnailUrl = try container.decodeIfPresent(String.self, forKey: .thumbnailUrl)
-        subscribed = (try? container.decode(Bool.self, forKey: .subscribed)) ?? false
-        totalVideos = (try? container.decode(Int.self, forKey: .totalVideos)) ?? 0
-        unwatchedCount = (try? container.decode(Int.self, forKey: .unwatchedCount)) ?? 0
-        totalSizeBytes = (try? container.decode(Int64.self, forKey: .totalSizeBytes)) ?? 0
-        latestUploadDate = try container.decodeIfPresent(String.self, forKey: .latestUploadDate)
-    }
-
-    var formattedSize: String {
-        ByteCountFormatter.string(fromByteCount: totalSizeBytes, countStyle: .file)
-    }
-}
-
-enum MyTubeChannelSubscriptionFilter: String, CaseIterable, Identifiable {
-
-    case all
-    case subscribed
-    case unsubscribed
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .all:
-            return "All"
-        case .subscribed:
-            return "Subscribed"
-        case .unsubscribed:
-            return "Unsubscribed"
-        }
-    }
-}
-
 // MARK: - User
 
 struct MyTubeUser: Codable, Sendable {
@@ -415,7 +352,7 @@ struct MyTubeMovie: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
-private extension MyTubeVideo {
+extension MyTubeVideo {
 
     init(
         videoId: String,

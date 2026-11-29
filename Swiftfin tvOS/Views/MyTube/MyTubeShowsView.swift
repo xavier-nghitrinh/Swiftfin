@@ -29,6 +29,19 @@ struct MyTubeShowsView: View {
     @State
     private var errorMessage: String?
 
+    @State
+    private var searchText = ""
+
+    /// Title matches across the show shelves, or nil when not searching.
+    private var searchResults: [MyTubeShow]? {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, let home = data else { return nil }
+
+        var seen = Set<String>()
+        let all = home.recentlyAdded + home.genres.flatMap(\.shows)
+        return all.filter { $0.title.localizedCaseInsensitiveContains(query) && seen.insert($0.id).inserted }
+    }
+
     private func loadShows() async {
         guard !isLoading else { return }
         isLoading = true
@@ -78,7 +91,17 @@ struct MyTubeShowsView: View {
                     .padding(.vertical, 60)
                 }
 
-                if let home = data {
+                if let searchResults {
+                    if searchResults.isEmpty {
+                        Text("No shows match your search.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 60)
+                    } else {
+                        ShowShelfView(title: "Results", shows: searchResults)
+                    }
+                } else if let home = data {
                     if !home.continueWatching.isEmpty {
                         VStack(alignment: .leading, spacing: 16) {
                             Text("Continue Watching")
@@ -115,6 +138,7 @@ struct MyTubeShowsView: View {
             }
             .padding(.bottom, 60)
         }
+        .searchable(text: $searchText, prompt: "Search shows")
         .task {
             if data == nil {
                 await loadShows()

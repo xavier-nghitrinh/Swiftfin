@@ -10,9 +10,17 @@ import SwiftUI
 
 extension NavigationRoute {
 
-    static func myTubeChannelDetail(channel: MyTubeChannel) -> NavigationRoute {
-        NavigationRoute(id: "myTubeChannelDetail-\(channel.channelId)") {
-            MyTubeChannelDetailView(channel: channel)
+    static func myTubeYouTubeListing(source: MyTubeYouTubeSource) -> NavigationRoute {
+        let id: String
+        switch source {
+        case let .channel(channel):
+            id = "myTubeYouTubeChannel-\(channel.id)"
+        case let .playlist(playlist):
+            id = "myTubeYouTubePlaylist-\(playlist.id)"
+        }
+
+        return NavigationRoute(id: id) {
+            MyTubeYouTubeListingView(source: source)
         }
     }
 

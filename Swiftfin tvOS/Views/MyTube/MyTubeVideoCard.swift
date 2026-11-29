@@ -81,6 +81,11 @@ struct MyTubeVideoCard: View {
     }
 
     private func play() {
+        if video.jellyfinItemId.isEmpty {
+            MyTubeYouTubePresenter.shared.play(videoId: video.videoId)
+            return
+        }
+
         guard !isLoading, let userSession else { return }
         isLoading = true
 

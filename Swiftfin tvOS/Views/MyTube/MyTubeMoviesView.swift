@@ -32,6 +32,19 @@ struct MyTubeMoviesView: View {
     @State
     private var errorMessage: String?
 
+    @State
+    private var searchText = ""
+
+    /// Title matches across every loaded shelf, or nil when not searching.
+    private var searchResults: [MyTubeMovie]? {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, let home = data else { return nil }
+
+        var seen = Set<String>()
+        let all = home.continueWatching + home.recentlyAdded + home.genres.flatMap(\.movies)
+        return all.filter { $0.title.localizedCaseInsensitiveContains(query) && seen.insert($0.id).inserted }
+    }
+
     private func loadMovies() async {
         guard !isLoading else { return }
         isLoading = true
@@ -111,7 +124,17 @@ struct MyTubeMoviesView: View {
                     .padding(.vertical, 60)
                 }
 
-                if let home = data {
+                if let searchResults {
+                    if searchResults.isEmpty {
+                        Text("No movies match your search.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 60)
+                    } else {
+                        MovieShelfView(title: "Results", movies: searchResults)
+                    }
+                } else if let home = data {
                     if !home.continueWatching.isEmpty {
                         MovieShelfView(title: "Continue Watching", movies: home.continueWatching)
                     }
@@ -129,6 +152,7 @@ struct MyTubeMoviesView: View {
             }
             .padding(.bottom, 60)
         }
+        .searchable(text: $searchText, prompt: "Search movies")
         .task {
             if data == nil {
                 await loadMovies()

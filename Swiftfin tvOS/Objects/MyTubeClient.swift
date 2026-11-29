@@ -72,50 +72,36 @@ final class MyTubeClient {
     }
 
     private func baseURL() throws -> URL {
+        try serverRoot().appendingPathComponent("api")
+    }
+
+    /// Server origin without the `/api` suffix. Relative URLs returned by the backend resolve against this.
+    func serverRoot() throws -> URL {
         guard let userSession = Container.shared.currentUserSession(),
               let host = userSession.server.effectiveServerURL.host else {
             throw MyTubeError.noActiveServer
         }
 
         // Port 8000 is default for MyTube backend on the same server as Jellyfin
-        guard let url = URL(string: "http://\(host):8000/api") else {
+        guard let url = URL(string: "http://\(host):8000") else {
             throw MyTubeError.invalidURL
         }
 
         return url
     }
 
-    // MARK: - GET Requests
-
-    func getGoneSoon(
-        unplayedOnly: Bool = true,
-        limit: Int = 20,
-        offset: Int = 0
-    ) async throws -> MyTubeFeedResponse {
-        let base = try baseURL()
-        var components = URLComponents(url: base.appendingPathComponent("gone-soon"), resolvingAgainstBaseURL: true)
-        components?.queryItems = [
-            URLQueryItem(name: "limit", value: String(limit)),
-            URLQueryItem(name: "offset", value: String(offset)),
-            URLQueryItem(name: "unplayed_only", value: unplayedOnly ? "true" : "false")
-        ]
-
-        guard let url = components?.url else { throw MyTubeError.invalidURL }
-        return try await fetch(url)
+    /// Resolves a backend URL, which may be relative (`/api/...`) or absolute.
+    func resolve(_ path: String?) -> URL? {
+        guard let path, !path.isEmpty else { return nil }
+        guard let root = try? serverRoot() else { return nil }
+        return URL(string: path, relativeTo: root)?.absoluteURL
     }
 
-    func getContinueWatching(
-        limit: Int = 50,
-        offset: Int = 0
-    ) async throws -> MyTubeFeedResponse {
-        let base = try baseURL()
-        var components = URLComponents(url: base.appendingPathComponent("continue-watching"), resolvingAgainstBaseURL: true)
-        components?.queryItems = [
-            URLQueryItem(name: "limit", value: String(limit)),
-            URLQueryItem(name: "offset", value: String(offset))
-        ]
+    // MARK: - GET Requests
 
-        guard let url = components?.url else { throw MyTubeError.invalidURL }
+    func getContinueWatching() async throws -> MyTubeFeedResponse {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("home").appendingPathComponent("continue-watching")
         return try await fetch(url)
     }
 
@@ -136,40 +122,138 @@ final class MyTubeClient {
         return try await fetch(url)
     }
 
-    func getChannels(subscription: MyTubeChannelSubscriptionFilter = .all) async throws -> [MyTubeChannel] {
-        let base = try baseURL()
-        var components = URLComponents(url: base.appendingPathComponent("channels"), resolvingAgainstBaseURL: true)
-        components?.queryItems = [
-            URLQueryItem(name: "subscription", value: subscription.rawValue)
-        ]
+    // MARK: - YouTube
 
-        guard let url = components?.url else { throw MyTubeError.invalidURL }
+    func searchVideos(query: String, offset: Int = 0, limit: Int = 20) async throws -> MyTubeYouTubeVideoPage {
+        try await fetchQuery(
+            "yt/search",
+            items: [
+                URLQueryItem(name: "q", value: query),
+                URLQueryItem(name: "offset", value: String(offset)),
+                URLQueryItem(name: "limit", value: String(limit))
+            ]
+        )
+    }
+
+    func searchChannels(query: String) async throws -> [MyTubeYouTubeChannelResult] {
+        let response: MyTubeYouTubeChannelsResponse = try await fetchQuery(
+            "yt/search/channels",
+            items: [URLQueryItem(name: "q", value: query)]
+        )
+        return response.channels
+    }
+
+    func searchPlaylists(query: String) async throws -> [MyTubeYouTubePlaylistResult] {
+        let response: MyTubeYouTubePlaylistsResponse = try await fetchQuery(
+            "yt/search/playlists",
+            items: [URLQueryItem(name: "q", value: query)]
+        )
+        return response.playlists
+    }
+
+    func getChannelVideos(channelId: String, offset: Int = 0, limit: Int = 30) async throws -> MyTubeYouTubeListingPage {
+        try await fetchQuery(
+            "yt/channel",
+            items: [
+                URLQueryItem(name: "ref", value: channelId),
+                URLQueryItem(name: "offset", value: String(offset)),
+                URLQueryItem(name: "limit", value: String(limit))
+            ]
+        )
+    }
+
+    func getChannelPlaylists(channelId: String) async throws -> [MyTubeYouTubePlaylistResult] {
+        let response: MyTubeYouTubePlaylistsResponse = try await fetchQuery(
+            "yt/channel/playlists",
+            items: [URLQueryItem(name: "ref", value: channelId)]
+        )
+        return response.playlists
+    }
+
+    func getPlaylistVideos(playlistId: String, offset: Int = 0, limit: Int = 50) async throws -> MyTubeYouTubeListingPage {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("yt").appendingPathComponent("playlist").appendingPathComponent(playlistId)
+        return try await fetchQuery(
+            url,
+            items: [
+                URLQueryItem(name: "offset", value: String(offset)),
+                URLQueryItem(name: "limit", value: String(limit))
+            ]
+        )
+    }
+
+    func getSubscriptions() async throws -> [MyTubeYouTubeSubscription] {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("yt").appendingPathComponent("subscriptions")
         return try await fetch(url)
     }
 
-    func getChannelDetail(channelId: String) async throws -> MyTubeChannel {
+    func subscribe(kind: String, sourceId: String, title: String, thumbnailUrl: String?, channelName: String?) async throws {
         let base = try baseURL()
-        let url = base.appendingPathComponent("channels").appendingPathComponent(channelId)
-        return try await fetch(url)
+        let url = base.appendingPathComponent("yt").appendingPathComponent("subscriptions")
+        var request = try scopedRequest(url, method: "POST")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        var payload: [String: Any] = [
+            "kind": kind,
+            "source_id": sourceId,
+            "title": title
+        ]
+        if let thumbnailUrl { payload["thumbnail_url"] = thumbnailUrl }
+        if let channelName { payload["channel_name"] = channelName }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        _ = try await execute(request)
     }
 
-    func getChannelVideos(
-        channelId: String,
-        filter: String = "all",
-        limit: Int = 50,
-        offset: Int = 0
-    ) async throws -> MyTubeFeedResponse {
+    func unsubscribe(kind: String, sourceId: String) async throws {
         let base = try baseURL()
-        let pathURL = base.appendingPathComponent("channels").appendingPathComponent(channelId).appendingPathComponent("videos")
-        var components = URLComponents(url: pathURL, resolvingAgainstBaseURL: true)
-        components?.queryItems = [
-            URLQueryItem(name: "filter_type", value: filter),
-            URLQueryItem(name: "limit", value: String(limit)),
-            URLQueryItem(name: "offset", value: String(offset))
-        ]
+        let url = base.appendingPathComponent("yt")
+            .appendingPathComponent("subscriptions")
+            .appendingPathComponent(kind)
+            .appendingPathComponent(sourceId)
+        let request = try scopedRequest(url, method: "DELETE")
+        _ = try await execute(request)
+    }
 
-        guard let url = components?.url else { throw MyTubeError.invalidURL }
-        return try await fetch(url)
+    /// Playback details for a YouTube video. `quality` is `auto` or `NNNp`; `audioStreamIndex` is a format id from `audio_tracks`.
+    func getPlayback(
+        videoId: String,
+        quality: String? = nil,
+        audioStreamIndex: String? = nil
+    ) async throws -> MyTubeYouTubePlayback {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("videos").appendingPathComponent(videoId).appendingPathComponent("playback")
+
+        var items = [URLQueryItem(name: "mode", value: "video")]
+        if let quality { items.append(URLQueryItem(name: "quality", value: quality)) }
+        if let audioStreamIndex { items.append(URLQueryItem(name: "audio_stream_index", value: audioStreamIndex)) }
+        return try await fetchQuery(url, items: items)
+    }
+
+    // MARK: - Music
+
+    func getMusicTracks(query: String = "") async throws -> [MyTubeMusicTrack] {
+        let response: MyTubeMusicTracksResponse = try await fetchQuery(
+            "music/tracks",
+            items: [URLQueryItem(name: "q", value: query)]
+        )
+        return response.tracks
+    }
+
+    func setMusicFavorite(trackId: String, favorite: Bool) async throws {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("music").appendingPathComponent("tracks").appendingPathComponent(trackId).appendingPathComponent("favorite")
+        var request = try scopedRequest(url, method: "PUT")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["favorite": favorite])
+        _ = try await execute(request)
+    }
+
+    func recordMusicPlay(trackId: String) async throws {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("music").appendingPathComponent("tracks").appendingPathComponent(trackId).appendingPathComponent("played")
+        let request = try scopedRequest(url, method: "POST")
+        _ = try await execute(request)
     }
 
     func getMoviesHome(filter: String = "all") async throws -> MyTubeMoviesHome {
@@ -197,17 +281,6 @@ final class MyTubeClient {
     func getShowDetail(showId: String) async throws -> MyTubeShowDetail {
         let base = try baseURL()
         let url = base.appendingPathComponent("shows").appendingPathComponent(showId)
-        return try await fetch(url)
-    }
-
-    func search(query: String) async throws -> [MyTubeVideo] {
-        let base = try baseURL()
-        var components = URLComponents(url: base.appendingPathComponent("search"), resolvingAgainstBaseURL: true)
-        components?.queryItems = [
-            URLQueryItem(name: "q", value: query)
-        ]
-
-        guard let url = components?.url else { throw MyTubeError.invalidURL }
         return try await fetch(url)
     }
 
@@ -248,22 +321,6 @@ final class MyTubeClient {
         _ = try await execute(request)
     }
 
-    func setChannelSubscription(channelId: String, subscribed: Bool) async throws {
-        let base = try baseURL()
-        let url = base.appendingPathComponent("channels").appendingPathComponent(channelId).appendingPathComponent("subscription")
-        var request = try scopedRequest(url, method: "PUT")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["subscribed": subscribed])
-        _ = try await execute(request)
-    }
-
-    func deletePermanently(videoId: String) async throws {
-        let base = try baseURL()
-        let url = base.appendingPathComponent("videos").appendingPathComponent(videoId)
-        let request = try scopedRequest(url, method: "DELETE")
-        _ = try await execute(request)
-    }
-
     func triggerScan() async throws {
         let base = try baseURL()
         let url = base.appendingPathComponent("admin").appendingPathComponent("scan")
@@ -296,6 +353,21 @@ final class MyTubeClient {
 
         let decoder = JSONDecoder()
         return try decoder.decode(T.self, from: data)
+    }
+
+    /// Fetches `/api/<path>` with query items.
+    private func fetchQuery<T: Decodable>(_ path: String, items: [URLQueryItem]) async throws -> T {
+        let base = try baseURL()
+        let url = path.split(separator: "/").reduce(base) { $0.appendingPathComponent(String($1)) }
+        return try await fetchQuery(url, items: items)
+    }
+
+    private func fetchQuery<T: Decodable>(_ url: URL, items: [URLQueryItem]) async throws -> T {
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: true)
+        components?.queryItems = items
+
+        guard let requestURL = components?.url else { throw MyTubeError.invalidURL }
+        return try await fetch(requestURL)
     }
 
     private func execute(_ request: URLRequest) async throws -> Data {

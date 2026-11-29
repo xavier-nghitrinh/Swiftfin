@@ -25,19 +25,20 @@ struct MyTubeRootView: View {
     private var playMedia
 
     enum MyTubeTab: String, CaseIterable, Identifiable {
-        case subscriptions
-        case channels
-        case goneSoon
+        case youtube
+        case music
         case movies
         case shows
-        case search
         case settings
 
         var id: String { rawValue }
     }
 
     @State
-    private var selectedTab: MyTubeTab = .subscriptions
+    private var selectedTab: MyTubeTab = .youtube
+
+    @ObservedObject
+    private var youTubePresenter = MyTubeYouTubePresenter.shared
 
     @State
     private var topShelfError: String?
@@ -84,9 +85,11 @@ struct MyTubeRootView: View {
         do {
             let movies = try await MyTubeClient.shared.getMoviesHome()
             let shows = try await MyTubeClient.shared.getShowsHome()
+            let youTube = try await MyTubeClient.shared.getContinueWatching().items
             try MyTubeTopShelfCache.update(
                 movies: movies,
                 shows: shows,
+                youTube: youTube,
                 imageBaseURL: imageBaseURL
             )
         } catch {
@@ -98,8 +101,19 @@ struct MyTubeRootView: View {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let queryItems = components.queryItems,
               let videoId = queryItems.first(where: { $0.name == "videoId" })?.value,
-              let jellyfinItemId = queryItems.first(where: { $0.name == "jellyfinItemId" })?.value,
-              let positionString = queryItems.first(where: { $0.name == "position" })?.value,
+              !videoId.isEmpty else {
+            topShelfError = "The selected Continue Watching item is invalid."
+            return
+        }
+
+        // YouTube items carry no Jellyfin ID; the presenter resumes from the saved position.
+        let jellyfinItemId = queryItems.first(where: { $0.name == "jellyfinItemId" })?.value ?? ""
+        if jellyfinItemId.isEmpty {
+            MyTubeYouTubePresenter.shared.play(videoId: videoId)
+            return
+        }
+
+        guard let positionString = queryItems.first(where: { $0.name == "position" })?.value,
               let position = Double(positionString),
               let durationString = queryItems.first(where: { $0.name == "duration" })?.value,
               let duration = Double(durationString) else {
@@ -134,13 +148,10 @@ struct MyTubeRootView: View {
     }
 
     @StateObject
-    private var subscriptionsCoordinator = NavigationCoordinator()
+    private var youTubeCoordinator = NavigationCoordinator()
 
     @StateObject
-    private var channelsCoordinator = NavigationCoordinator()
-
-    @StateObject
-    private var goneSoonCoordinator = NavigationCoordinator()
+    private var musicCoordinator = NavigationCoordinator()
 
     @StateObject
     private var moviesCoordinator = NavigationCoordinator()
@@ -149,39 +160,27 @@ struct MyTubeRootView: View {
     private var showsCoordinator = NavigationCoordinator()
 
     @StateObject
-    private var searchCoordinator = NavigationCoordinator()
-
-    @StateObject
     private var settingsCoordinator = NavigationCoordinator()
 
     @ContentBuilder
     private var tabViewContent: some View {
         TabView(selection: $selectedTab) {
-            // 1. Subscriptions (Home Feed)
-            SwiftUI.Tab(value: MyTubeTab.subscriptions) {
-                NavigationInjectionView(coordinator: subscriptionsCoordinator) {
-                    MyTubeFeedView(isActive: selectedTab == .subscriptions)
+            // 1. YouTube (home feed, search, channels, playlists)
+            SwiftUI.Tab(value: MyTubeTab.youtube) {
+                NavigationInjectionView(coordinator: youTubeCoordinator) {
+                    MyTubeYouTubeView(isActive: selectedTab == .youtube)
                 }
             } label: {
-                Label("Subscriptions", systemImage: "play.rectangle.fill")
+                Label("YouTube", systemImage: "play.rectangle.fill")
             }
 
-            // 2. Channels
-            SwiftUI.Tab(value: MyTubeTab.channels) {
-                NavigationInjectionView(coordinator: channelsCoordinator) {
-                    MyTubeChannelsView(isActive: selectedTab == .channels)
+            // 2. Music
+            SwiftUI.Tab(value: MyTubeTab.music) {
+                NavigationInjectionView(coordinator: musicCoordinator) {
+                    MyTubeMusicView()
                 }
             } label: {
-                Label("Channels", systemImage: "person.2.fill")
-            }
-
-            // Gone soon (oldest subscribed videos, pending auto-deletion)
-            SwiftUI.Tab(value: MyTubeTab.goneSoon) {
-                NavigationInjectionView(coordinator: goneSoonCoordinator) {
-                    MyTubeGoneSoonView(isActive: selectedTab == .goneSoon)
-                }
-            } label: {
-                Label("Gone soon", systemImage: "trash.fill")
+                Label("Music", systemImage: "music.note")
             }
 
             // 3. Movies
@@ -202,19 +201,10 @@ struct MyTubeRootView: View {
                 Label("Shows", systemImage: "tv.fill")
             }
 
-            // 5. Search
-            SwiftUI.Tab(value: MyTubeTab.search, role: .search) {
-                NavigationInjectionView(coordinator: searchCoordinator) {
-                    MyTubeSearchView()
-                }
-            } label: {
-                Label("Search", systemImage: "magnifyingglass")
-            }
-
-            // 6. Settings
+            // 5. Settings (Jellyfin settings and manual sync)
             SwiftUI.Tab(value: MyTubeTab.settings) {
                 NavigationInjectionView(coordinator: settingsCoordinator) {
-                    SettingsView()
+                    MyTubeSettingsView()
                 }
             } label: {
                 Label("Settings", systemImage: "gearshape")
@@ -264,6 +254,9 @@ struct MyTubeRootView: View {
                         Task { @MainActor in
                             await refreshTopShelf()
                         }
+                    }
+                    .fullScreenCover(item: $youTubePresenter.launch) { launch in
+                        MyTubeYouTubePlayerView(videoId: launch.videoId)
                     }
             } else {
                 userResolutionContent
