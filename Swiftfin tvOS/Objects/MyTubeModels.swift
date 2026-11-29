@@ -28,6 +28,8 @@ struct MyTubeVideo: Identifiable, Hashable, Codable, Sendable {
     var playbackPosition: Double
     let channelThumbnailUrl: String?
     let mediaType: String?
+    var viewCount: Int?
+    var ageText: String?
 
     enum CodingKeys: String, CodingKey {
         case videoId = "video_id"
@@ -44,6 +46,7 @@ struct MyTubeVideo: Identifiable, Hashable, Codable, Sendable {
         case playbackPosition = "playback_position"
         case channelThumbnailUrl = "channel_thumbnail_url"
         case mediaType = "media_type"
+        case viewCount = "view_count"
     }
 
     init(from decoder: Decoder) throws {
@@ -90,6 +93,7 @@ struct MyTubeVideo: Identifiable, Hashable, Codable, Sendable {
 
         channelThumbnailUrl = try container.decodeIfPresent(String.self, forKey: .channelThumbnailUrl)
         mediaType = try container.decodeIfPresent(String.self, forKey: .mediaType)
+        viewCount = try? container.decodeIfPresent(Int.self, forKey: .viewCount)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -108,6 +112,7 @@ struct MyTubeVideo: Identifiable, Hashable, Codable, Sendable {
         try container.encode(playbackPosition, forKey: .playbackPosition)
         try container.encodeIfPresent(channelThumbnailUrl, forKey: .channelThumbnailUrl)
         try container.encodeIfPresent(mediaType, forKey: .mediaType)
+        try container.encodeIfPresent(viewCount, forKey: .viewCount)
     }
 
     var formattedDuration: String {
@@ -132,6 +137,46 @@ struct MyTubeVideo: Identifiable, Hashable, Codable, Sendable {
         )
         .trimmingCharacters(in: .whitespacesAndNewlines)
         return stripped.isEmpty ? title : stripped
+    }
+
+    /// Views and upload age on one line, e.g. "1.2K views • 3 months ago".
+    var statsText: String {
+        [viewsText, uploadAgeText].filter { !$0.isEmpty }.joined(separator: " • ")
+    }
+
+    private var viewsText: String {
+        guard let viewCount else { return "" }
+        return "\(viewCount.formatted(.number.notation(.compactName))) views"
+    }
+
+    /// Server-provided `age_text` when present, otherwise the age of `uploadDate`.
+    /// Dates that cannot be parsed (for example a bare year) are shown as-is.
+    var uploadAgeText: String {
+        if let ageText, !ageText.isEmpty { return ageText }
+
+        let normalized = formattedUploadDate
+        guard !normalized.isEmpty else { return "" }
+
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.timeZone = TimeZone(secondsFromGMT: 0)
+        parser.dateFormat = "yyyy-MM-dd"
+        guard let date = parser.date(from: normalized) else { return normalized }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        let elapsed = calendar.dateComponents([.year, .month, .day], from: date, to: .now)
+
+        if let years = elapsed.year, years > 0 {
+            return years == 1 ? "1 year ago" : "\(years) years ago"
+        }
+        if let months = elapsed.month, months > 0 {
+            return months == 1 ? "1 month ago" : "\(months) months ago"
+        }
+        if let days = elapsed.day, days > 0 {
+            return days == 1 ? "1 day ago" : "\(days) days ago"
+        }
+        return "Today"
     }
 
     var formattedUploadDate: String {

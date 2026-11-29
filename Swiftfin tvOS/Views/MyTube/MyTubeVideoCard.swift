@@ -19,6 +19,7 @@ enum MyTubeTileMetrics {
     static let cornerRadius: CGFloat = 12
     static let titleHeight: CGFloat = 64
     static let metadataHeight: CGFloat = 18
+    static let channelBlockHeight: CGFloat = 40
     static let horizontalSpacing: CGFloat = 30
     static let focusBorderWidth: CGFloat = 4
 
@@ -154,7 +155,7 @@ struct MyTubeVideoCard: View {
                         .multilineTextAlignment(.leading)
                         .frame(height: MyTubeTileMetrics.titleHeight, alignment: .topLeading)
 
-                    HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
                         if let channelName = video.channelName, !channelName.isEmpty {
                             Text(channelName)
                                 .font(.caption2)
@@ -162,19 +163,14 @@ struct MyTubeVideoCard: View {
                                 .lineLimit(1)
                         }
 
-                        if !video.formattedUploadDate.isEmpty {
-                            if let channelName = video.channelName, !channelName.isEmpty {
-                                Text("•")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Text(video.formattedUploadDate)
+                        if !video.statsText.isEmpty {
+                            Text(video.statsText)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
                     }
-                    .frame(height: MyTubeTileMetrics.metadataHeight, alignment: .topLeading)
+                    .frame(height: MyTubeTileMetrics.channelBlockHeight, alignment: .topLeading)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

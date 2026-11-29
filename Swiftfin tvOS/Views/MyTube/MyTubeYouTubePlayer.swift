@@ -95,6 +95,19 @@ final class MyTubeYouTubePlayerModel: ObservableObject {
         await reload(quality: quality, audio: audio)
     }
 
+    func chooseQuality(_ quality: String) {
+        Task { await setQuality(quality, audio: playback?.selectedAudioIndex) }
+    }
+
+    func chooseAudio(_ audio: String) {
+        let current = playback?.currentQuality ?? "auto"
+        Task { await setAudio(audio, quality: Self.qualityParameter(for: current)) }
+    }
+
+    func chooseSubtitle(_ track: MyTubeYouTubeSubtitle?) {
+        Task { await selectSubtitle(track) }
+    }
+
     func selectSubtitle(_ track: MyTubeYouTubeSubtitle?) async {
         selectedSubtitleIndex = track?.index
         menuVersion += 1
@@ -325,6 +338,84 @@ private enum MyTubeVTTParser {
     }
 }
 
+/// Audio, subtitle, and quality choices shown in the swipe-down info panel, where tvOS users look for them.
+private struct MyTubeYouTubeTrackPanel: View {
+
+    @ObservedObject
+    var model: MyTubeYouTubePlayerModel
+
+    var body: some View {
+        ScrollView {
+            if let playback = model.playback {
+                VStack(alignment: .leading, spacing: 40) {
+                    if playback.audioTracks.count > 1 {
+                        trackSection("Audio") {
+                            ForEach(playback.audioTracks) { track in
+                                choiceButton(
+                                    track.title ?? track.language ?? track.index,
+                                    isSelected: track.index == playback.selectedAudioIndex
+                                ) {
+                                    model.chooseAudio(track.index)
+                                }
+                            }
+                        }
+                    }
+
+                    if !playback.subtitles.isEmpty {
+                        trackSection("Subtitles") {
+                            choiceButton("Off", isSelected: model.selectedSubtitleIndex == nil) {
+                                model.chooseSubtitle(nil)
+                            }
+
+                            ForEach(playback.subtitles) { track in
+                                choiceButton(
+                                    track.title ?? track.language ?? track.index,
+                                    isSelected: track.index == model.selectedSubtitleIndex
+                                ) {
+                                    model.chooseSubtitle(track)
+                                }
+                            }
+                        }
+                    }
+
+                    if !playback.qualities.isEmpty {
+                        trackSection("Quality") {
+                            ForEach(playback.qualities) { quality in
+                                choiceButton(quality.label, isSelected: quality.isActive) {
+                                    model.chooseQuality(quality.id)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(60)
+            }
+        }
+    }
+
+    private func trackSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(.secondary)
+            content()
+        }
+    }
+
+    private func choiceButton(_ title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark")
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+}
+
 private struct MyTubeYouTubeAVPlayer: UIViewControllerRepresentable {
 
     let model: MyTubeYouTubePlayerModel
@@ -340,6 +431,11 @@ private struct MyTubeYouTubeAVPlayer: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
         controller.player = model.player
+
+        let panel = UIHostingController(rootView: MyTubeYouTubeTrackPanel(model: model))
+        panel.title = "Audio & Subtitles"
+        controller.customInfoViewControllers = [panel]
+
         return controller
     }
 

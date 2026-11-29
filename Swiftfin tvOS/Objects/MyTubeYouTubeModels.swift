@@ -20,6 +20,7 @@ struct MyTubeYouTubeCard: Identifiable, Hashable, Decodable, Sendable {
     let channelId: String?
     let thumbnailUrl: String?
     let ageText: String?
+    let viewCount: Int?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -29,6 +30,7 @@ struct MyTubeYouTubeCard: Identifiable, Hashable, Decodable, Sendable {
         case channelId = "channel_id"
         case thumbnail
         case ageText = "age_text"
+        case viewCount = "views"
     }
 
     init(from decoder: Decoder) throws {
@@ -40,11 +42,12 @@ struct MyTubeYouTubeCard: Identifiable, Hashable, Decodable, Sendable {
         channelId = try? container.decodeIfPresent(String.self, forKey: .channelId)
         thumbnailUrl = try? container.decodeIfPresent(String.self, forKey: .thumbnail)
         ageText = try? container.decodeIfPresent(String.self, forKey: .ageText)
+        viewCount = try? container.decodeIfPresent(Int.self, forKey: .viewCount)
     }
 
     /// Converts the card to the shared video model. An empty `jellyfinItemId` marks a YouTube item.
     var asVideo: MyTubeVideo {
-        MyTubeVideo(
+        var video = MyTubeVideo(
             videoId: id,
             channelId: channelId,
             channelName: channelName,
@@ -60,6 +63,9 @@ struct MyTubeYouTubeCard: Identifiable, Hashable, Decodable, Sendable {
             channelThumbnailUrl: nil,
             mediaType: "youtube"
         )
+        video.viewCount = viewCount
+        video.ageText = ageText
+        return video
     }
 }
 
@@ -335,6 +341,8 @@ struct MyTubeMusicTrack: Identifiable, Hashable, Decodable, Sendable {
     let duration: Double
     var favorite: Bool
     let streamUrl: String?
+    /// Set only for tracks read from a playlist; needed to remove that entry.
+    let playlistItemId: Int?
 
     enum CodingKeys: String, CodingKey {
         case id = "track_id"
@@ -344,6 +352,7 @@ struct MyTubeMusicTrack: Identifiable, Hashable, Decodable, Sendable {
         case duration
         case favorite
         case streamUrl = "stream_url"
+        case playlistItemId = "item_id"
     }
 
     init(from decoder: Decoder) throws {
@@ -355,10 +364,60 @@ struct MyTubeMusicTrack: Identifiable, Hashable, Decodable, Sendable {
         duration = (try? container.decode(Double.self, forKey: .duration)) ?? 0
         favorite = (try? container.decode(Bool.self, forKey: .favorite)) ?? false
         streamUrl = try? container.decodeIfPresent(String.self, forKey: .streamUrl)
+        playlistItemId = try? container.decodeIfPresent(Int.self, forKey: .playlistItemId)
     }
 }
 
 struct MyTubeMusicTracksResponse: Decodable, Sendable {
 
     let tracks: [MyTubeMusicTrack]
+}
+
+/// An artist or collection group, as listed by `music/artists` and `music/collections`.
+struct MyTubeMusicGroup: Identifiable, Hashable, Decodable, Sendable {
+
+    let name: String
+    let trackCount: Int
+    let imageUrl: String?
+
+    var id: String { name }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case trackCount = "track_count"
+        case imageUrl = "image_url"
+    }
+}
+
+struct MyTubeMusicArtistsResponse: Decodable, Sendable {
+
+    let artists: [MyTubeMusicGroup]
+}
+
+struct MyTubeMusicCollectionsResponse: Decodable, Sendable {
+
+    let collections: [MyTubeMusicGroup]
+}
+
+struct MyTubeMusicPlaylist: Identifiable, Hashable, Decodable, Sendable {
+
+    let id: String
+    let name: String
+    let trackCount: Int
+    let imageUrl: String?
+    /// Present only on the detail response.
+    let tracks: [MyTubeMusicTrack]?
+
+    enum CodingKeys: String, CodingKey {
+        case id = "playlist_id"
+        case name
+        case trackCount = "track_count"
+        case imageUrl = "image_url"
+        case tracks
+    }
+}
+
+struct MyTubeMusicPlaylistsResponse: Decodable, Sendable {
+
+    let playlists: [MyTubeMusicPlaylist]
 }

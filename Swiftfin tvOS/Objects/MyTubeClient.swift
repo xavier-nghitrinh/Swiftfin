@@ -256,6 +256,70 @@ final class MyTubeClient {
         _ = try await execute(request)
     }
 
+    func getMusicArtists() async throws -> [MyTubeMusicGroup] {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("music").appendingPathComponent("artists")
+        let response: MyTubeMusicArtistsResponse = try await fetch(url)
+        return response.artists
+    }
+
+    func getMusicArtistTracks(artist: String) async throws -> [MyTubeMusicTrack] {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("music").appendingPathComponent("artists").appendingPathComponent(artist)
+        let response: MyTubeMusicTracksResponse = try await fetch(url)
+        return response.tracks
+    }
+
+    func getMusicCollections() async throws -> [MyTubeMusicGroup] {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("music").appendingPathComponent("collections")
+        let response: MyTubeMusicCollectionsResponse = try await fetch(url)
+        return response.collections
+    }
+
+    func getMusicCollectionTracks(collection: String) async throws -> [MyTubeMusicTrack] {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("music").appendingPathComponent("collections").appendingPathComponent(collection)
+        let response: MyTubeMusicTracksResponse = try await fetch(url)
+        return response.tracks
+    }
+
+    func getMusicFavorites() async throws -> [MyTubeMusicTrack] {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("music").appendingPathComponent("favorites")
+        let response: MyTubeMusicTracksResponse = try await fetch(url)
+        return response.tracks
+    }
+
+    func getMusicPlaylists() async throws -> [MyTubeMusicPlaylist] {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("music").appendingPathComponent("playlists")
+        let response: MyTubeMusicPlaylistsResponse = try await fetch(url)
+        return response.playlists
+    }
+
+    func getMusicPlaylist(playlistId: String) async throws -> MyTubeMusicPlaylist {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("music").appendingPathComponent("playlists").appendingPathComponent(playlistId)
+        return try await fetch(url)
+    }
+
+    func addTrackToMusicPlaylist(playlistId: String, trackId: String) async throws {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("music").appendingPathComponent("playlists").appendingPathComponent(playlistId).appendingPathComponent("tracks")
+        var request = try scopedRequest(url, method: "POST")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["track_id": trackId])
+        _ = try await execute(request)
+    }
+
+    func removeMusicPlaylistItem(playlistId: String, itemId: Int) async throws {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("music").appendingPathComponent("playlists").appendingPathComponent(playlistId).appendingPathComponent("items").appendingPathComponent(String(itemId))
+        let request = try scopedRequest(url, method: "DELETE")
+        _ = try await execute(request)
+    }
+
     func getMoviesHome(filter: String = "all") async throws -> MyTubeMoviesHome {
         let base = try baseURL()
         let url = base.appendingPathComponent("movies").appendingPathComponent("home")
