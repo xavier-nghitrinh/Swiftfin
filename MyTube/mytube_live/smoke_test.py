@@ -95,8 +95,5 @@ playlist = get(f"/api/hls/{vid}/tracks/{video_track}/index.m3u8")[0].decode()
 segment = get(f"/api/hls/{vid}/tracks/{video_track}/0.ts")[0]
 results.append(check("video segment is MPEG-TS", playlist.endswith("#EXT-X-ENDLIST\n") and segment[0] == 0x47, f"{len(segment)} bytes"))
 
-coverage = get_json(f"/api/hls/{vid}/coverage", height=height, audio=meta["default_audio"])
-results.append(check("coverage reports the mirror", bool(coverage["duration"] > 0 and coverage["ranges"] and coverage["ranges"][0][0] == 0), str(coverage)[:120]))
-
 print(f"\n{sum(results)}/{len(results)} checks passed")
 sys.exit(0 if all(results) else 1)

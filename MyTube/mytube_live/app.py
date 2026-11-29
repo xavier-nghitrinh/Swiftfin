@@ -13,14 +13,13 @@ from urllib.parse import quote_plus, urlparse
 
 import yt_dlp
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
-from hls_cache import M3U8, HlsCache, master_playlist
+from hls import M3U8, HlsStreams, master_playlist
 
 STATIC_DIR = Path(__file__).parent / "static"
 COOKIE_SOURCE = os.environ.get("MYTUBE_LIVE_COOKIES", "")
 COOKIE_JAR = os.environ.get("MYTUBE_LIVE_COOKIE_JAR") or str(Path(__file__).parent / "cookies-jar.txt")
-CACHE_DIR = Path(os.environ.get("MYTUBE_LIVE_CACHE_DIR") or Path(__file__).parent / "cache")
 CACHE_TTL = 20 * 60
 CHANNEL_SUFFIX = re.compile(r"/(videos|shorts|streams|featured)/?$")
 VTT_TIME = re.compile(r"((?:\d+:)?\d{2}:\d{2}[.,]\d{3})\s+-->\s+((?:\d+:)?\d{2}:\d{2}[.,]\d{3})(.*)")
@@ -845,7 +844,7 @@ def _resolve_format(video_id: str, format_id: str, fresh: bool) -> dict:
     return fmt
 
 
-_hls = HlsCache(CACHE_DIR, _resolve_format)
+_hls = HlsStreams(_resolve_format)
 
 
 def _hls_selection(video_id: str, height: int | None, audio: str | None) -> tuple[dict, dict | None]:
@@ -882,22 +881,7 @@ def hls_track_playlist(video_id: str, fmt_id: str):
 @app.get("/api/hls/{video_id}/tracks/{fmt_id}/{idx:int}.ts")
 def hls_segment(video_id: str, fmt_id: str, idx: int):
     _check_ids(video_id, fmt_id)
-    return FileResponse(_hls.segment(video_id, fmt_id, idx), media_type="video/mp2t")
-
-
-@app.get("/api/hls/{video_id}/coverage")
-def hls_coverage(
-    video_id: str,
-    height: int | None = Query(None, ge=144, le=4320),
-    audio: str | None = Query(None, max_length=32),
-):
-    video_fmt, audio_fmt = _hls_selection(video_id, height, audio)
-    return _hls.coverage(video_id, video_fmt["format_id"], audio_fmt["format_id"] if audio_fmt else None)
-
-
-@app.get("/api/cache")
-def cache_size():
-    return {"bytes": _hls.disk_bytes()}
+    return Response(_hls.segment(video_id, fmt_id, idx), media_type="video/mp2t")
 
 
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

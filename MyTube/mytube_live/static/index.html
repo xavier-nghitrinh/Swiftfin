@@ -22,12 +22,6 @@
   .card .m + .m { padding-bottom: 8px; }
   .more { text-align: center; margin: 16px 0; }
   .more button { padding: 8px 20px; }
-  /* One seekbar: the track gradient shows played (red), server-cached (light grey) and uncached (dark grey) ranges. */
-  #player-seekbar { -webkit-appearance: none; appearance: none; background: transparent; height: 14px; margin: 0; }
-  #player-seekbar::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: var(--seek-track, #4d4d4d); }
-  #player-seekbar::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -4px; border: 0; border-radius: 50%; background: var(--accent-red); }
-  #player-seekbar::-moz-range-track { height: 6px; border: 0; border-radius: 3px; background: var(--seek-track, #4d4d4d); }
-  #player-seekbar::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--accent-red); }
   .status { color: #aaa; margin: 8px 0; }
   .err { color: #ff7a7a; }
   #player { margin-bottom: 16px; }
@@ -149,7 +143,6 @@
       <label>Start at (s) <input id="jump" type="number" min="0" step="1" value="0" style="width:80px"></label>
       <button id="jump-go">Go</button>
     </div>
-    <div class="status" id="cover-text"></div>
     <div class="err" id="p-error" style="white-space: pre-wrap"></div>
     <h2 id="v-title"></h2>
     <div class="status" id="v-meta"></div>
@@ -165,7 +158,6 @@
       <button>Search</button>
       <label>Sort by <select id="search-sort"></select></label>
     </form>
-    <div class="status" id="cache-size"></div>
     <div class="status" id="search-msg"></div>
     <div class="ch-row" id="search-channels"></div>
     <div class="grid" id="search-grid"></div>
@@ -202,13 +194,6 @@ const fmtDur = (s) => {
   if (s == null) return '';
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = Math.floor(s % 60);
   return (h ? `${h}:${String(m).padStart(2, '0')}` : `${m}`) + `:${String(x).padStart(2, '0')}`;
-};
-
-const fmtBytes = (n) => {
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let i = 0;
-  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-  return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
 };
 
 async function getJson(path, params = {}) {
@@ -433,7 +418,6 @@ $('back').onclick = () => {
   $('back').hidden = true;
   $('home').hidden = false;
   $('home').scrollIntoView();
-  refreshCacheSize();
 };
 
 $('channel-sort').onchange = () => {
@@ -525,93 +509,9 @@ function playbackFor(meta, height, audioIndex) {
   };
 }
 
-// Server cache is drawn on the MyTube seekbar track. It polls coverage every 2s, and repaints every 250ms so the played part follows the playhead.
-let coverageTimer = null;
-let seekTimer = null;
-let coverageBusy = false;
-let seekCoverage = null;
-let seekPaintedTrack = '';
-
-const SEEK_PLAYED = '#ff0000';
-const SEEK_CACHED = '#a6a6a6';
-const SEEK_UNCACHED = '#4d4d4d';
-
-function seekTrackGradient(c, playedPct) {
-  const pct = (t) => ((t / c.duration) * 100).toFixed(3);
-  const stops = [];
-  let cursor = 0;
-  for (const [s, e] of c.ranges) {
-    if (s > cursor) stops.push(`${SEEK_UNCACHED} ${pct(cursor)}% ${pct(s)}%`);
-    stops.push(`${SEEK_CACHED} ${pct(s)}% ${pct(e)}%`);
-    cursor = e;
-  }
-  if (cursor < c.duration) stops.push(`${SEEK_UNCACHED} ${pct(cursor)}% 100%`);
-  const cache = `linear-gradient(to right, ${stops.join(', ')})`;
-  return `linear-gradient(to right, ${SEEK_PLAYED} 0%, ${SEEK_PLAYED} ${playedPct}%, transparent ${playedPct}%), ${cache}`;
-}
-
-function paintSeekbar() {
-  const bar = $('player-seekbar');
-  const track = seekCoverage && seekCoverage.duration > 0
-    ? seekTrackGradient(seekCoverage, Number(bar.value) || 0)
-    : '';
-  if (track === seekPaintedTrack) return;
-  seekPaintedTrack = track;
-  if (track) bar.style.setProperty('--seek-track', track);
-  else bar.style.removeProperty('--seek-track');
-}
-
-function stopCoverage() {
-  clearInterval(coverageTimer);
-  clearInterval(seekTimer);
-  coverageTimer = null;
-  seekTimer = null;
-  seekCoverage = null;
-  paintSeekbar();
-  $('cover-text').textContent = '';
-}
-
-function renderCoverage(c) {
-  if (!c.duration) {
-    seekCoverage = null;
-    paintSeekbar();
-    $('cover-text').textContent = 'Server cache: starting...';
-    return;
-  }
-  seekCoverage = c;
-  paintSeekbar();
-  const cached = c.ranges.reduce((sum, [s, e]) => sum + (e - s), 0);
-  const pos = Player.getCurrentTime();
-  const run = c.ranges.find(([s, e]) => pos >= s && pos < e);
-  const ahead = run ? `${fmtDur(run[1] - pos)} cached ahead of playhead` : 'playhead not cached';
-  $('cover-text').textContent = `Server cached ${fmtDur(cached)} of ${fmtDur(c.duration)} (${Math.round((cached / c.duration) * 100)}%) · ${ahead}`;
-}
-
-function startCoverage(id) {
-  stopCoverage();
-  seekTimer = setInterval(paintSeekbar, 250);
-  const tick = async () => {
-    if (coverageBusy || !current || current.id !== id) return;
-    coverageBusy = true;
-    try {
-      const audio = current.meta.audio_tracks[current.audioIndex];
-      const c = await getJson(`/api/hls/${encodeURIComponent(id)}/coverage`, {
-        height: current.height,
-        audio: audio ? audio.format_id : '',
-      });
-      if (playingId === id) renderCoverage(c);
-    } catch (_) {} finally {
-      coverageBusy = false;
-    }
-  };
-  coverageTimer = setInterval(tick, 2000);
-  tick();
-}
-
 function openVideo(id) {
   playingId = id;
   current = null;
-  stopCoverage();
   $('player').hidden = false;
   $('player').scrollIntoView();
   $('p-error').textContent = '';
@@ -649,7 +549,6 @@ async function loadMeta(id) {
     Player.buildQualityMenu(qualityItems(meta.qualities), Player.currentQuality);
     Player.buildAudioMenu(audioItems(meta.audio_tracks), audioIndex);
     Player.buildSubMenu(subtitleItems(id, meta.subtitles));
-    startCoverage(id);
   } catch (e) {
     if (playingId === id) showError($('p-error'), e);
   }
@@ -672,16 +571,6 @@ $('video-player').addEventListener('error', async () => {
 
 $('jump-go').onclick = () => Player.seekTo(Math.max(0, Number($('jump').value) || 0));
 
-async function refreshCacheSize() {
-  try {
-    const { bytes } = await getJson('/api/cache');
-    $('cache-size').textContent = `Server cache on disk: ${fmtBytes(bytes)}`;
-  } catch (_) {
-    $('cache-size').textContent = '';
-  }
-}
-
-refreshCacheSize();
 Player.init();
 </script>
 </body>

@@ -14,7 +14,7 @@ Capabilities under test:
 - audio track selection. The default track is "original" + "medium" if available, then any "medium" track, then the first track
 - defaults match on server and client: quality is the highest height at or below 1080 (`DEFAULT_HEIGHT` in `app.py`). Audio prefers "original" + "medium", then "medium", then "original", then the first track. YouTube's HLS labels never say "medium", so on most videos the default is the "original" track
 - playback starts from the HLS playlist without waiting for the metadata request. The first segment still waits for yt-dlp extraction (about 5s cold)
-- the whole video is mirrored in the background, whether or not anyone is watching. The progress bar shows what the server has, not what the browser has buffered. Seeks inside the mirror are instant. A seek beyond it waits for that segment to download
+- seeking is instant. Segments are fetched from YouTube on demand, so a seek costs one segment request and nothing is cached
 
 ## Requirements
 
@@ -60,15 +60,12 @@ The jar is re-seeded from the export only when the jar is missing or the export 
 python smoke_test.py http://127.0.0.1:8100 @vtv24
 ```
 
-## Server cache
+## Streaming
 
-- When a video is first requested, the server registers its HLS renditions and downloads every segment from YouTube in the background, whether or not a client is watching. The cache is `./cache` next to `app.py`, override with `MYTUBE_LIVE_CACHE_DIR`. It is wiped on startup.
-- A video that nobody has requested for 60 minutes (`IDLE_TTL` in `hls_cache.py`) is deleted. Total size is capped at 10 GiB (`MAX_BYTES`), and the least recently used videos are removed first.
-- The player's seekbar shows the mirror from `/api/hls/{id}/coverage` as its track colour: red is the played position, light grey is cached on the server, dark grey is not yet cached. Seeks inside the mirror are served from disk. A seek beyond it makes the server fetch that segment first.
-- Video is limited to H.264 renditions (up to 1080p), which is what the browser can decode for the mirror.
-- The cache stores signed YouTube URLs. When YouTube rejects one (HTTP 401/403/410), the server re-extracts the video, at most once every 30 seconds per track.
-- The home screen shows the cache's size on disk from `/api/cache`. It reaches 0 once every video has expired.
-- If a track keeps failing, its downloads pause as a whole, starting at 2 seconds and doubling up to 30 seconds. One log line is printed per pause. The pause resets after the next successful segment.
+- Segments are fetched from YouTube when the player asks for them. Nothing is stored on disk or downloaded ahead of playback, so seeks cost one segment request.
+- Video is limited to H.264 renditions (up to 1080p), which is what the browser can decode.
+- The HLS URLs are signed. When YouTube rejects one (HTTP 401/403/410), the server re-extracts the video and retries the segment, at most once every 30 seconds per track.
+- The server keeps up to 32 track playlists in memory (`MAX_TRACKS` in `hls.py`).
 
 ## Notes
 
