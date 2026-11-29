@@ -27,6 +27,8 @@ Options:
 
 Each source is synced in its own transaction. A failing channel or playlist is logged and skipped, and the run continues.
 
+Titles are requested with yt-dlp's `youtube:lang=vi` option, so YouTube returns the Vietnamese title when one exists. Videos without a Vietnamese title keep YouTube's default title, usually English.
+
 ## Configuration
 
 - `MYTUBE_DB_PATH`: SQLite database. Defaults to the same path the backend uses (`backend/config.py`).

@@ -22,6 +22,9 @@ DEFAULT_CHANNEL_VIDEOS = 30
 DEFAULT_PLAYLIST_ITEMS = 200
 DEFAULT_DETAIL_FETCHES = 100
 
+# YouTube serves the Vietnamese title when one exists and falls back to the original title otherwise.
+PREFERRED_LANG_OPTS = {"extractor_args": {"youtube": {"lang": ["vi"]}}}
+
 _running = True
 
 
@@ -52,7 +55,7 @@ def _upload_date(value: str | None) -> str | None:
 
 
 def _fetch_detail(video_id: str) -> dict:
-    info = live._extract(f"https://www.youtube.com/watch?v={video_id}", noplaylist=True)
+    info = live._extract(f"https://www.youtube.com/watch?v={video_id}", noplaylist=True, **PREFERRED_LANG_OPTS)
     return {
         "title": info.get("title"),
         "upload_date": _upload_date(info.get("upload_date")),
@@ -126,7 +129,9 @@ def _write_entry(conn, values: tuple) -> str:
 
 
 def _sync_channel(conn, channel_id: str, videos_limit: int, budget: _DetailBudget, now: str) -> int:
-    info = live._extract(f"{live._channel_base(channel_id)}/videos", extract_flat=True, playlistend=videos_limit)
+    info = live._extract(
+        f"{live._channel_base(channel_id)}/videos", extract_flat=True, playlistend=videos_limit, **PREFERRED_LANG_OPTS
+    )
     name = info.get("channel") or info.get("uploader")
     rows = [
         values
@@ -150,7 +155,9 @@ def _sync_channel(conn, channel_id: str, videos_limit: int, budget: _DetailBudge
 
 
 def _sync_playlist(conn, playlist_id: str, items_limit: int, budget: _DetailBudget, now: str) -> int:
-    info = live._extract(live.playlist_url(playlist_id), extract_flat=True, playlistend=items_limit)
+    info = live._extract(
+        live.playlist_url(playlist_id), extract_flat=True, playlistend=items_limit, **PREFERRED_LANG_OPTS
+    )
     thumbnails = info.get("thumbnails") or []
     rows = []
     seen = set()

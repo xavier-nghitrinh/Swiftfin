@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mytube-v45';
+const CACHE_NAME = 'mytube-v46';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -7,6 +7,7 @@ const STATIC_ASSETS = [
   '/js/api.js',
   '/js/player.js',
   '/js/music-player.js',
+  '/js/voice-input.js',
   '/js/app.js',
   '/js/marked.umd.js',
   '/js/purify.min.js',

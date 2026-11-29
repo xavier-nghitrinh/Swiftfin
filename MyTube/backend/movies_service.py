@@ -94,6 +94,22 @@ class MoviesService:
             }
 
     @classmethod
+    def search_movies(cls, user_id: str, query: str, limit: int = 50) -> List[Dict[str, Any]]:
+        """Available movies whose title contains the query, with the user's watch state."""
+        if not query.strip():
+            return []
+        with get_db() as conn:
+            cursor = conn.cursor()
+            progress = UserService.get_progress_map(cursor, user_id, "movie")
+            cursor.execute("""
+                SELECT * FROM movies
+                WHERE file_status = 'available' AND title LIKE ?
+                ORDER BY title ASC
+                LIMIT ?
+            """, (f"%{query.strip()}%", limit))
+            return [cls._row_to_dict(r, progress.get(r["movie_id"])) for r in cursor.fetchall()]
+
+    @classmethod
     def get_movie_detail(cls, movie_id: str, user_id: str) -> Optional[Dict[str, Any]]:
         """Fetch full movie details and related recommendations."""
         with get_db() as conn:

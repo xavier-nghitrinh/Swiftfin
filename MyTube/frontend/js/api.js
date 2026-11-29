@@ -134,6 +134,17 @@ const api = {
     return body;
   },
 
+  async transcribeAudio(audio) {
+    const res = await this.request(`${API_BASE}/transcribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audio }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.detail || `Transcription failed: ${res.statusText}`);
+    return body;
+  },
+
   async reportProgress(videoId, position, duration, syncToJellyfin = false) {
     try {
       const res = await this.request(`${API_BASE}/videos/${encodeURIComponent(videoId)}/progress`, {
@@ -249,6 +260,20 @@ const api = {
   async getMovieDetail(movieId) {
     const res = await this.request(`${API_BASE}/movies/${encodeURIComponent(movieId)}`);
     if (!res.ok) throw new Error(`Failed to fetch movie detail: ${res.statusText}`);
+    return await res.json();
+  },
+
+  async searchMovies(q = '') {
+    const params = new URLSearchParams({ q });
+    const res = await this.request(`${API_BASE}/movies/search?${params}`);
+    if (!res.ok) throw new Error(`Failed to search movies: ${res.statusText}`);
+    return await res.json();
+  },
+
+  async searchShows(q = '') {
+    const params = new URLSearchParams({ q });
+    const res = await this.request(`${API_BASE}/shows/search?${params}`);
+    if (!res.ok) throw new Error(`Failed to search shows: ${res.statusText}`);
     return await res.json();
   },
 

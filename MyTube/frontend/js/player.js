@@ -114,6 +114,16 @@ const Player = {
     this.speedMenu = document.getElementById('speed-menu');
     this.shadowBtn = document.getElementById('player-shadow-btn');
     this.shadowMenu = document.getElementById('shadow-menu');
+    this.miniBar = document.getElementById('video-mini');
+    this.miniProgress = document.getElementById('video-mini-progress');
+    this.miniProgressFill = document.getElementById('video-mini-progress-fill');
+    this.miniOpenBtn = document.getElementById('video-mini-open');
+    this.miniArt = document.getElementById('video-mini-art');
+    this.miniTitle = document.getElementById('video-mini-title');
+    this.miniChannel = document.getElementById('video-mini-channel');
+    this.miniToggleBtn = document.getElementById('video-mini-toggle');
+    this.miniPlayIcon = document.getElementById('video-mini-play-icon');
+    this.miniCloseBtn = document.getElementById('video-mini-close');
 
     let savedShadowBoost = null;
     try { savedShadowBoost = localStorage.getItem(this.shadowBoostStorageKey); } catch (e) {}
@@ -165,6 +175,17 @@ const Player = {
 
     // Bottom bar play/pause button always toggles immediately
     this.playBtn.addEventListener('click', togglePlay);
+    this.miniToggleBtn.addEventListener('click', togglePlay);
+    this.miniCloseBtn.addEventListener('click', () => this.stop());
+    this.miniOpenBtn.addEventListener('click', () => {
+      if (this.currentVideo) window.location.hash = `#watch/${encodeURIComponent(this.currentVideo.video_id)}`;
+    });
+    this.miniProgress.addEventListener('click', (e) => {
+      const duration = this.getDuration();
+      if (!this.isActive || duration <= 0) return;
+      const rect = this.miniProgress.getBoundingClientRect();
+      this.seekTo(((e.clientX - rect.left) / rect.width) * duration);
+    });
 
     this.video.addEventListener('play', () => {
       this.wantPlaying = true;
@@ -913,6 +934,26 @@ const Player = {
     this.loadStreamSource(playbackData, resumePos, true);
     this.setupMediaSession();
     this.startProgressSync();
+    this.updateMiniBar();
+  },
+
+  // Shows the video bar on any route except the watch page of the active video
+  updateMiniBar() {
+    if (!this.miniBar) return;
+    const video = this.currentVideo;
+    const hash = window.location.hash;
+    const onOwnWatch = this.isActive && !!video && hash.startsWith('#watch/')
+      && decodeURIComponent(hash.slice('#watch/'.length)) === video.video_id;
+    const show = this.isActive && !onOwnWatch;
+
+    this.miniBar.style.display = show ? 'flex' : 'none';
+    document.body.classList.toggle('video-mini-active', show);
+    if (!show) return;
+
+    this.miniTitle.textContent = video.title || '';
+    this.miniChannel.textContent = video.channel_name || '';
+    this.miniArt.src = video.thumbnail_url || '';
+    this.miniPlayIcon.innerHTML = this.video.paused ? '<path d="M8 5v14l11-7z"/>' : '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>';
   },
 
   onError(e) {
@@ -1755,6 +1796,7 @@ const Player = {
     const playSvg = '<path d="M8 5v14l11-7z"/>';
     const pauseSvg = '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>';
     this.playIcon.innerHTML = isPlaying ? pauseSvg : playSvg;
+    this.updateMiniBar();
 
     if ('mediaSession' in navigator) {
       try {
@@ -1779,6 +1821,9 @@ const Player = {
       this.seekbar.value = (Math.min(cur, dur) / dur) * 100;
     }
     this.timeDisplay.textContent = `${this.formatTime(cur)} / ${this.formatTime(dur)}`;
+    if (this.miniBar && this.miniBar.style.display !== 'none' && dur > 0) {
+      this.miniProgressFill.style.width = `${(Math.min(cur, dur) / dur) * 100}%`;
+    }
     this.renderActiveSubtitleCue();
     this.updateDataUsage();
   },
@@ -1937,6 +1982,7 @@ const Player = {
     this.video.removeAttribute('src');
     this.video.load();
     this.closeAllDropdowns();
+    this.updateMiniBar();
   }
 };
 

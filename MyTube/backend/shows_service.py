@@ -123,6 +123,21 @@ class ShowsService:
             }
 
     @classmethod
+    def search_shows(cls, query: str, limit: int = 50) -> List[Dict[str, Any]]:
+        """Available shows whose title contains the query."""
+        if not query.strip():
+            return []
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT * FROM shows
+                WHERE file_status = 'available' AND title LIKE ?
+                ORDER BY title ASC
+                LIMIT ?
+            """, (f"%{query.strip()}%", limit))
+            return [cls._show_row_to_dict(r) for r in cursor.fetchall()]
+
+    @classmethod
     def get_show_detail(cls, show_id: str, user_id: str) -> Optional[Dict[str, Any]]:
         """Fetch full series metadata, grouped seasons, episodes, and the next-to-watch episode for this user."""
         with get_db() as conn:

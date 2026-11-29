@@ -12,12 +12,18 @@ const App = {
   upNextSource: 'feed', // 'feed' or 'channel'
   youtubeUnwatchedOnly: true, // Shared Unwatched / All Videos toggle for YouTube, Channel and Movies
   searchQuery: '',
+  searchScope: 'youtube', // panel the search runs against
+  searchScopes: {
+    youtube: { placeholder: 'Search YouTube...', label: 'YouTube' },
+    movies: { placeholder: 'Search movies...', label: 'movies' },
+    shows: { placeholder: 'Search shows...', label: 'shows' },
+    music: { placeholder: 'Search songs...', label: 'songs' },
+  },
   ytTab: 'videos', // search, channel and playlist tabs: 'videos', 'channels', 'playlists'
   currentYtRef: null,
   ytCurrentEntity: null, // { kind: 'channel' | 'playlist', id, meta } shown in the header action button
   ytSubscriptionKeys: new Set(), // 'channel:<id>' and 'playlist:<id>'
   musicRenderToken: 0, // Guards against stale async music renders
-  musicSearchToken: 0,
 
   // Pagination
   feedOffset: 0,
@@ -88,6 +94,8 @@ const App = {
 
     Player.init();
     MusicPlayer.init();
+    VoiceInput.bind(document.getElementById('search-voice-btn'));
+    VoiceInput.bind(document.getElementById('watch-ai-voice-btn'));
     this.bindEvents();
     this.setupSwipeNavigation();
 
@@ -145,7 +153,8 @@ const App = {
       const q = this.searchInput.value.trim();
       if (q) {
         document.getElementById('search-form').classList.remove('mobile-open');
-        window.location.hash = `#search?q=${encodeURIComponent(q)}`;
+        const scopeParam = this.searchScope === 'youtube' ? '' : `scope=${this.searchScope}&`;
+        window.location.hash = `#search?${scopeParam}q=${encodeURIComponent(q)}`;
       }
     });
 
@@ -521,6 +530,20 @@ const App = {
     if (target) target.classList.add('active');
   },
 
+  // Panel the search applies to. A watch page keeps the scope of the panel it was opened from.
+  searchScopeFor(hash) {
+    if (hash.startsWith('#search')) {
+      const scope = new URLSearchParams(hash.split('?')[1]).get('scope');
+      return Object.hasOwn(this.searchScopes, scope) ? scope : 'youtube';
+    }
+    if (hash.startsWith('#watch/')) return this.searchScope;
+    const panel = hash.split(/[?/]/)[0];
+    if (panel === '#movie' || panel === '#movies') return 'movies';
+    if (panel === '#show' || panel === '#shows') return 'shows';
+    if (panel === '#music') return 'music';
+    return 'youtube';
+  },
+
   handleRoute(forceReload = false) {
     if (!api.getUserId()) {
       if (!document.body.classList.contains('user-select-active')) this.showUserSelection();
@@ -529,6 +552,8 @@ const App = {
 
     const hash = window.location.hash || '#home';
     this.hidePopover();
+    this.searchScope = this.searchScopeFor(hash);
+    this.searchInput.placeholder = this.searchScopes[this.searchScope].placeholder;
 
     // Track route history
     if (this.routeHistory[this.routeHistory.length - 1] !== hash) {
@@ -540,11 +565,8 @@ const App = {
     const isRoot = (hash === '#home' || hash === '#movies' || hash === '#shows' || hash === '#music');
     this.headerBackBtn.style.display = !isRoot ? 'flex' : 'none';
 
-    // Stop player if leaving #watch/
-    if (!hash.startsWith('#watch/') && Player.isActive) {
-      Player.stop();
-      this.updateStats();
-    }
+    // Video bar: visible on every route except the watch page of the active video
+    Player.updateMiniBar();
 
     const hideAllViews = () => {
       this.watchView.style.display = 'none';
@@ -559,7 +581,6 @@ const App = {
     // 1. Watch View
     if (hash.startsWith('#watch/')) {
       hideAllViews();
-      MusicPlayer.pause();
       MusicPlayer.closeNow();
       this.currentRoute = hash;
       const videoId = decodeURIComponent(hash.slice('#watch/'.length));
@@ -778,21 +799,6 @@ const App = {
             this.renderMusicRoute(window.location.hash);
           }
         });
-      }
-      case 'search': {
-        const input = this.musicEl('input', 'music-search-input');
-        input.type = 'search';
-        input.placeholder = 'Search songs';
-        input.maxLength = 100;
-        input.autocomplete = 'off';
-        const results = this.musicEl('div', 'music-search-results');
-        results.append(this.musicMessage('Type to search your songs'));
-        let timer = null;
-        input.addEventListener('input', () => {
-          clearTimeout(timer);
-          timer = setTimeout(() => this.runMusicSearch(input.value, results), 250);
-        });
-        return [input, results];
       }
       default:
         return this.buildMusicHome();
@@ -1019,23 +1025,6 @@ const App = {
     return this.musicShelf(title, track);
   },
 
-  async runMusicSearch(query, container) {
-    const q = query.trim();
-    const token = ++this.musicSearchToken;
-    if (!q) {
-      container.replaceChildren(this.musicMessage('Type to search your songs'));
-      return;
-    }
-    try {
-      const { tracks } = await api.getMusicTracks(q);
-      if (token !== this.musicSearchToken) return;
-      container.replaceChildren(tracks.length ? this.musicTrackRows(tracks) : this.musicMessage('No songs match your search'));
-    } catch (err) {
-      if (token !== this.musicSearchToken) return;
-      container.replaceChildren(this.musicMessage(`Search failed: ${err.message}`));
-    }
-  },
-
   async createMusicPlaylistFromForm(event, input) {
     event.preventDefault();
     const name = input.value.trim();
@@ -1137,9 +1126,12 @@ const App = {
     document.getElementById('watch-video-title').textContent = 'Loading video...';
     document.getElementById('watch-description').textContent = '';
 
+    // Returning from the video bar to the same video keeps the running playback instead of restarting it
+    const resumingActive = Player.isActive && Player.currentVideo?.video_id === videoId;
+
     // The stream resolves in parallel with the header; DB-only details render the header for YouTube videos without waiting on yt-dlp.
-    const playbackPromise = api.getPlayback(videoId, null, Player.defaultQuality());
-    playbackPromise.catch(() => {});
+    const playbackPromise = resumingActive ? null : api.getPlayback(videoId, null, Player.defaultQuality());
+    if (playbackPromise) playbackPromise.catch(() => {});
 
     const details = await api.getVideoDetails(videoId).catch(() => null);
     if (this.currentWatchVideoId !== videoId) return;
@@ -1147,7 +1139,7 @@ const App = {
     let meta = details;
     if (!meta) {
       try {
-        meta = await playbackPromise;
+        meta = await (playbackPromise || Promise.resolve(Player.playbackData));
       } catch (e) {
         console.error('Failed to fetch playback metadata:', e);
         document.getElementById('watch-video-title').textContent = 'Could not load video metadata';
@@ -1156,6 +1148,11 @@ const App = {
     }
     if (!meta) return;
     this.renderWatchHeader(meta);
+
+    if (resumingActive) {
+      this.currentWatchData = Player.playbackData;
+      return;
+    }
 
     let data = null;
     try {
@@ -1167,6 +1164,9 @@ const App = {
     }
     if (!data || this.currentWatchVideoId !== videoId) return;
     this.currentWatchData = data;
+
+    // Only one player runs at a time: a video takes over the bar from music
+    MusicPlayer.stop();
 
     // Start player stream without blocking UI rendering
     Player.startPlayback(data, () => {
@@ -1203,8 +1203,8 @@ const App = {
     } else {
       document.getElementById('watch-video-title').textContent = watchTitle;
       document.getElementById('watch-channel-name').textContent = data.channel_name;
-      const uploadText = data.upload_date ? `Uploaded ${this.formatUploadDate(data.upload_date)}` : '';
-      document.getElementById('watch-upload-date').textContent = [uploadText, this.formatViewCount(data.view_count)].filter(Boolean).join(' • ');
+      const uploadedOn = data.upload_date ? `Uploaded ${this.formatUploadDate(data.upload_date)}` : '';
+      document.getElementById('watch-upload-date').textContent = [uploadedOn, this.formatUploadAge(data.upload_date), this.formatViewCount(data.view_count)].filter(Boolean).join(' • ');
     }
 
     const avatarBox = document.getElementById('watch-channel-avatar');
@@ -1417,6 +1417,7 @@ const App = {
     input.disabled = !hasSubtitle || busy;
     input.placeholder = hasSubtitle ? 'Ask a question about this video' : 'Select a subtitle track to ask a question';
     sendBtn.disabled = input.disabled || !input.value.trim();
+    document.getElementById('watch-ai-voice-btn').disabled = input.disabled || !VoiceInput.isSupported();
   },
 
   // marked renders the AI note; DOMPurify sanitizes the output because the text comes from a model
@@ -1466,7 +1467,7 @@ const App = {
     const thumbUrl = video.thumbnail_url || `/thumbnails/videos/${video.video_id}.jpg`;
     const durStr = Player.formatTime(video.duration);
     const title = video.title || '';
-    const uploadTimeAgo = video.age_text || this.formatUploadDate(video.upload_date);
+    const uploadTimeAgo = this.formatUploadAge(video.upload_date) || video.age_text || '';
     const viewsText = this.formatViewCount(video.views ?? video.view_count);
 
     let progressPercent = 0;
@@ -1640,6 +1641,10 @@ const App = {
   // =========================================================
   async renderSearchResults(append = false) {
     this.viewTitle.textContent = `Search: "${this.searchQuery}"`;
+    if (this.searchScope !== 'youtube') {
+      this.renderLibrarySearchResults();
+      return;
+    }
     this.renderYtTabChips([['videos', 'Videos'], ['channels', 'Channels'], ['playlists', 'Playlists']], () => {
       this.feedOffset = 0;
       this.feedHasMore = true;
@@ -1683,6 +1688,47 @@ const App = {
     } finally {
       this.showLoading(false);
       if (shouldCheckAutoLoad) this.loadMoreIfNeeded();
+    }
+  },
+
+  async renderLibrarySearchResults() {
+    const { label } = this.searchScopes[this.searchScope];
+    this.renderYtTabChips([], () => {});
+    this.setYtHeaderAction(null);
+    this.prepareYtGrid(false, false);
+    if (!this.searchQuery) {
+      this.showEmpty(true, `Search ${label}`, 'Type a title in the search bar.');
+      return;
+    }
+
+    this.showLoading(true);
+    try {
+      if (this.searchScope === 'music') {
+        const { tracks } = await api.getMusicTracks(this.searchQuery);
+        if (tracks.length === 0) {
+          this.showEmpty(true, `No ${label} match "${this.searchQuery}"`);
+        } else {
+          this.showEmpty(false);
+          const list = this.musicTrackRows(tracks);
+          list.style.gridColumn = '1 / -1';
+          this.videoGrid.appendChild(list);
+        }
+      } else {
+        const isMovies = this.searchScope === 'movies';
+        const data = isMovies ? await api.searchMovies(this.searchQuery) : await api.searchShows(this.searchQuery);
+        const items = isMovies ? data.movies : data.shows;
+        if (items.length === 0) {
+          this.showEmpty(true, `No ${label} match "${this.searchQuery}"`);
+        } else {
+          this.showEmpty(false);
+          items.forEach((item) => this.videoGrid.appendChild(this.createMediaCard(item)));
+        }
+      }
+    } catch (err) {
+      console.error(err);
+      this.showEmpty(true, `${label} search failed`, err.message);
+    } finally {
+      this.showLoading(false);
     }
   },
 
@@ -1875,7 +1921,8 @@ const App = {
 
   isPaginatedRoute() {
     if (this.currentRoute === 'home') return true;
-    if (this.currentRoute === 'search' || this.currentRoute === 'yt-channel') return this.ytTab === 'videos';
+    if (this.currentRoute === 'search') return this.searchScope === 'youtube' && this.ytTab === 'videos';
+    if (this.currentRoute === 'yt-channel') return this.ytTab === 'videos';
     return this.currentRoute === 'yt-playlist';
   },
 
@@ -1938,7 +1985,7 @@ const App = {
     }
 
     const title = video.title || '';
-    const uploadTimeAgo = video.age_text || this.formatUploadDate(video.upload_date);
+    const uploadTimeAgo = this.formatUploadAge(video.upload_date) || video.age_text || '';
     const viewsText = this.formatViewCount(video.views ?? video.view_count);
 
     card.innerHTML = `
@@ -2078,6 +2125,22 @@ const App = {
   formatUploadDate(dateStr) {
     if (!dateStr) return '';
     return String(dateStr).slice(0, 10);
+  },
+
+  // Relative age such as "3 months ago". Both sides are UTC midnights so the day count does not shift with the local timezone.
+  formatUploadAge(dateStr) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr || ''));
+    if (!match) return '';
+    const uploaded = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    const now = new Date();
+    const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const days = Math.round((today - uploaded) / 86400000);
+    if (days < 1) return 'Today';
+    const years = Math.floor(days / 365.25);
+    const months = Math.floor(days / 30.44);
+    if (years >= 1) return `${years} ${years === 1 ? 'year' : 'years'} ago`;
+    if (months >= 1) return `${months} ${months === 1 ? 'month' : 'months'} ago`;
+    return `${days} ${days === 1 ? 'day' : 'days'} ago`;
   },
 
   formatViewCount(count) {

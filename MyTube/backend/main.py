@@ -17,7 +17,7 @@ from backend.music_service import MusicService
 from backend.shows_service import ShowsService
 from backend.user_service import UserService
 from backend.jellyfin_client import jellyfin
-from backend.synthesis_service import SynthesisError, ask_video_question, load_video_ai, synthesize_subtitle
+from backend.synthesis_service import SynthesisError, ask_video_question, load_video_ai, synthesize_subtitle, transcribe_audio
 from backend.youtube.router import build_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -54,6 +54,9 @@ class QuestionPayload(BaseModel):
     subtitle_index: int
     subtitle_label: str = Field("", max_length=200)
     question: str = Field(..., max_length=2000)
+
+class TranscriptionPayload(BaseModel):
+    audio: str = Field(..., min_length=1, max_length=4_000_000)
 
 class MusicFavoritePayload(BaseModel):
     favorite: bool
@@ -239,6 +242,17 @@ def ask_question_about_video(
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
     return {"messages": messages}
 
+@app.post("/api/transcribe")
+def transcribe_speech(
+    payload: TranscriptionPayload,
+    _user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Speech-to-text for a short base64 WAV recording, using the same Gemini model as the AI features. Nothing is saved."""
+    try:
+        return {"text": transcribe_audio(payload.audio)}
+    except SynthesisError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
 @app.post("/api/videos/{video_id}/progress")
 def report_playback_progress(
     video_id: str,
@@ -278,6 +292,10 @@ def get_movies_home(
     """Netflix/Prime style homepage for Movies (continue watching, recently added, 5 random genres)."""
     return MoviesService.get_movies_home(user["user_id"], filter_type=filter_type)
 
+@app.get("/api/movies/search")
+def search_movies(q: str = Query("", max_length=100), user: Dict[str, Any] = Depends(get_current_user)):
+    return {"movies": MoviesService.search_movies(user["user_id"], q)}
+
 @app.get("/api/movies/{movie_id}")
 def get_movie_detail(movie_id: str, user: Dict[str, Any] = Depends(get_current_user)):
     """Full movie details with recommendations."""
@@ -290,6 +308,10 @@ def get_movie_detail(movie_id: str, user: Dict[str, Any] = Depends(get_current_u
 def get_shows_home(user: Dict[str, Any] = Depends(get_current_user)):
     """Netflix/Prime style homepage for Shows (continue watching, recently added, 5 random genres)."""
     return ShowsService.get_shows_home(user["user_id"])
+
+@app.get("/api/shows/search")
+def search_shows(q: str = Query("", max_length=100), user: Dict[str, Any] = Depends(get_current_user)):
+    return {"shows": ShowsService.search_shows(q)}
 
 @app.get("/api/shows/{show_id}")
 def get_show_detail(show_id: str, user: Dict[str, Any] = Depends(get_current_user)):

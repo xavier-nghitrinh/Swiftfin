@@ -307,6 +307,19 @@ def test_extractor_skips_untitled_unavailable_entries(temp_db):
     assert [values and values[0] for values in prepared] == [None, "a1b2c3d4e5f"]
     assert [(r["video_id"], r["title"]) for r in rows] == [("a1b2c3d4e5f", "Real title")]
 
+def test_extractor_requests_vietnamese_titles(temp_db, monkeypatch):
+    from youtube_metadata_extractor import __main__ as extractor
+    calls = []
+    monkeypatch.setattr(extractor.live, "_extract", lambda url, **kwargs: calls.append(kwargs) or {"entries": []})
+    now = "2024-01-01T00:00:00+00:00"
+
+    with get_db() as conn:
+        extractor._sync_channel(conn, "UCSJ4gkVC6NrvII8umztf0Ow", 5, extractor._DetailBudget(0), now)
+        extractor._sync_playlist(conn, "PLabcdefghijklmnop", 5, extractor._DetailBudget(0), now)
+
+    assert len(calls) == 2
+    assert all(kwargs["extractor_args"] == {"youtube": {"lang": ["vi"]}} for kwargs in calls)
+
 def test_channel_search_reads_channel_renderers_and_skips_invalid_ids():
     from backend.youtube import live
     data = {"contents": [
@@ -569,6 +582,26 @@ def _paged_response(items, total):
 
     return _Response()
 
+def test_movie_and_show_search_matches_available_titles_only(temp_db):
+    headers = _create_user("searcher")
+    now = "2024-01-01T00:00:00+00:00"
+    with get_db() as conn:
+        conn.executemany(
+            "INSERT INTO movies (movie_id, title, file_path, jellyfin_item_id, file_status, created_at, updated_at) VALUES (?, ?, '', ?, ?, ?, ?)",
+            [("m-hit", "Phim Hà Nội", "m-hit", "available", now, now), ("m-gone", "Phim Hà Nội cũ", "m-gone", "missing", now, now)],
+        )
+        conn.execute(
+            "INSERT INTO shows (show_id, title, file_path, jellyfin_item_id, file_status, created_at, updated_at) VALUES ('s-hit', 'Phim Hà Nội', '', 's-hit', 'available', ?, ?)",
+            (now, now),
+        )
+        conn.commit()
+
+    movies = client.get("/api/movies/search", params={"q": "Hà Nội"}, headers=headers).json()["movies"]
+    assert [m["movie_id"] for m in movies] == ["m-hit"]
+    shows = client.get("/api/shows/search", params={"q": "Hà Nội"}, headers=headers).json()["shows"]
+    assert [s["show_id"] for s in shows] == ["s-hit"]
+    assert client.get("/api/movies/search", params={"q": "  "}, headers=headers).json() == {"movies": []}
+
 def test_jellyfin_fetch_pages_through_whole_library(monkeypatch):
     import backend.jellyfin_client as jellyfin_client
 
@@ -766,6 +799,43 @@ def test_follow_up_sends_only_last_ten_turns_to_gemini_as_user_and_model(temp_db
     assert contents[0] == {"role": "user", "parts": [{"text": "q3"}]}
     assert contents[1] == {"role": "model", "parts": [{"text": "a3"}]}
     assert contents[-1] == {"role": "user", "parts": [{"text": "<question>\nnext?\n</question>"}]}
+
+
+def test_transcribe_sends_wav_inline_to_gemini_and_returns_text(temp_db, monkeypatch):
+    sent = {}
+
+    def fake_post(url, json, **kwargs):
+        sent.update(json)
+        return _FakeResponse(200, {"candidates": [{"content": {"parts": [{"text": "xin chào"}]}}]})
+
+    monkeypatch.setattr(synthesis_service, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(synthesis_service.requests, "post", fake_post)
+    resp = client.post("/api/transcribe", json={"audio": "UklGRg=="}, headers=_create_user("speaker"))
+
+    assert resp.status_code == 200
+    assert resp.json() == {"text": "xin chào"}
+    assert sent["contents"][0]["parts"][1] == {"inlineData": {"mimeType": "audio/wav", "data": "UklGRg=="}}
+
+
+def test_transcribe_rejects_invalid_base64_without_calling_gemini(temp_db, monkeypatch):
+    monkeypatch.setattr(synthesis_service, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(synthesis_service.requests, "post", lambda *a, **k: pytest.fail("Gemini must not be called"))
+
+    resp = client.post("/api/transcribe", json={"audio": "not base64!"}, headers=_create_user("speaker"))
+    assert resp.status_code == 400
+
+
+def test_streamed_youtube_subtitle_is_loaded_from_youtube_not_jellyfin(temp_db, monkeypatch):
+    from backend.youtube import live
+
+    _seed_yt_video("yt-vid", YT_ALPHA)
+    monkeypatch.setattr(live, "video", lambda video_id: {"subtitles": [{"lang": "vi", "name": "Vietnamese", "auto": False}]})
+    requested = []
+    monkeypatch.setattr(live, "subtitle_text", lambda video_id, lang, auto: requested.append((video_id, lang, auto)) or "WEBVTT\n\n00:00.000 --> 00:02.000\nXin chào\n")
+    monkeypatch.setattr(synthesis_service.jellyfin, "get_clean_subtitle_vtt", lambda *a: pytest.fail("Jellyfin must not be called"))
+
+    assert synthesis_service.fetch_full_transcript("yt-vid", 0) == "Xin chào"
+    assert requested == [("yt-vid", "vi", False)]
 
 
 def test_featured_movie_changes_between_home_loads(temp_db):
