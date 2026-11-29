@@ -4,32 +4,18 @@
  */
 const API_BASE = '/api';
 const USER_ID_KEY = 'mytube.userId';
-const USER_NAME_KEY = 'mytube.userName';
-
-// Strips the "sYYYY.eMMDDxx - " or "YYYY-MM-DD - " prefix added by the scraper.
-function cleanVideoTitle(title) {
-  if (!title) return '';
-  const cleaned = title.replace(/^(?:s\d{4}\.e?\d+\S*|\d{4}-\d{2}-\d{2})\s*-\s*/i, '').trim();
-  return cleaned || title;
-}
 
 const api = {
   getUserId() {
     return localStorage.getItem(USER_ID_KEY);
   },
 
-  getUserName() {
-    return localStorage.getItem(USER_NAME_KEY);
-  },
-
   setUser(user) {
     localStorage.setItem(USER_ID_KEY, user.user_id);
-    localStorage.setItem(USER_NAME_KEY, user.name);
   },
 
   clearUser() {
     localStorage.removeItem(USER_ID_KEY);
-    localStorage.removeItem(USER_NAME_KEY);
   },
 
   /**
@@ -80,47 +66,6 @@ const api = {
     if (!res.ok) throw new Error(`Failed to delete user: ${res.statusText}`);
   },
 
-  async setChannelSubscription(channelId, subscribed) {
-    const res = await this.request(`${API_BASE}/channels/${encodeURIComponent(channelId)}/subscription`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ subscribed })
-    });
-    if (!res.ok) throw new Error(`Failed to update subscription: ${res.statusText}`);
-    return await res.json();
-  },
-
-  async getScraperChannels() {
-    const res = await this.request(`${API_BASE}/scraper/channels`);
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(typeof body.detail === 'string' ? body.detail : `Failed to fetch scraper channels: ${res.statusText}`);
-    return body.channels;
-  },
-
-  /** Adds a channel when originalName is null, otherwise replaces the channel with that name. */
-  async saveScraperChannel(channel, originalName = null) {
-    const isNew = originalName === null;
-    const path = isNew
-      ? `${API_BASE}/scraper/channels`
-      : `${API_BASE}/scraper/channels/${encodeURIComponent(originalName)}`;
-    const res = await this.request(path, {
-      method: isNew ? 'POST' : 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(channel)
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(typeof body.detail === 'string' ? body.detail : `Failed to save channel: ${res.statusText}`);
-    return body;
-  },
-
-  async deleteScraperChannel(name) {
-    const res = await this.request(`${API_BASE}/scraper/channels/${encodeURIComponent(name)}`, { method: 'DELETE' });
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error(typeof body.detail === 'string' ? body.detail : `Failed to remove channel: ${res.statusText}`);
-    }
-  },
-
   async getHomeFeed(limit = 50, offset = 0, unplayedOnly = true) {
     const params = new URLSearchParams({
       limit: limit.toString(),
@@ -132,45 +77,16 @@ const api = {
     return await res.json();
   },
 
-  async getGoneSoon(limit = 10, offset = 0, unplayedOnly = true) {
-    const params = new URLSearchParams({
-      limit: limit.toString(),
-      offset: offset.toString(),
-      unplayed_only: unplayedOnly ? 'true' : 'false'
-    });
-    const res = await this.request(`${API_BASE}/gone-soon?${params}`);
-    if (!res.ok) throw new Error(`Failed to fetch gone-soon videos: ${res.statusText}`);
+  async getVideoDetails(videoId) {
+    const res = await this.request(`${API_BASE}/videos/${encodeURIComponent(videoId)}/details`);
+    if (!res.ok) throw new Error(`Failed to fetch video details: ${res.statusText}`);
     return await res.json();
   },
 
-  async getContinueWatching(limit = 50, offset = 0) {
-    const params = new URLSearchParams({ limit: limit.toString(), offset: offset.toString() });
-    const res = await this.request(`${API_BASE}/continue-watching?${params}`);
+  async getContinueWatching(limit = 10) {
+    const params = new URLSearchParams({ limit: limit.toString() });
+    const res = await this.request(`${API_BASE}/home/continue-watching?${params}`);
     if (!res.ok) throw new Error(`Failed to fetch continue watching: ${res.statusText}`);
-    return await res.json();
-  },
-
-  async getChannels(subscription = 'all') {
-    const params = new URLSearchParams({ subscription });
-    const res = await this.request(`${API_BASE}/channels?${params}`);
-    if (!res.ok) throw new Error(`Failed to fetch channels: ${res.statusText}`);
-    return await res.json();
-  },
-
-  async getChannelDetail(channelId) {
-    const res = await this.request(`${API_BASE}/channels/${encodeURIComponent(channelId)}`);
-    if (!res.ok) throw new Error(`Failed to fetch channel details: ${res.statusText}`);
-    return await res.json();
-  },
-
-  async getChannelVideos(channelId, filterType = 'all', limit = 50, offset = 0) {
-    const params = new URLSearchParams({
-      filter_type: filterType,
-      limit: limit.toString(),
-      offset: offset.toString()
-    });
-    const res = await this.request(`${API_BASE}/channels/${encodeURIComponent(channelId)}/videos?${params}`);
-    if (!res.ok) throw new Error(`Failed to fetch channel videos: ${res.statusText}`);
     return await res.json();
   },
 
@@ -247,17 +163,80 @@ const api = {
     return await res.json();
   },
 
-  async deletePermanently(videoId) {
-    const res = await this.request(`${API_BASE}/videos/${encodeURIComponent(videoId)}`, {
-      method: 'DELETE'
-    });
+
+  async getYt(path, params = {}) {
+    const qs = new URLSearchParams(params);
+    const res = await this.request(`${API_BASE}/yt${path}?${qs}`);
+    if (!res.ok) throw new Error(`YouTube request failed: ${res.statusText}`);
     return await res.json();
   },
 
-  async search(query) {
-    const res = await this.request(`${API_BASE}/search?q=${encodeURIComponent(query)}`);
-    if (!res.ok) throw new Error(`Search failed: ${res.statusText}`);
+  searchYtVideos(q, { sort = 'relevance', offset = 0, limit = 20 } = {}) {
+    return this.getYt('/search', { q, sort, offset, limit });
+  },
+
+  searchYtChannels(q) {
+    return this.getYt('/search/channels', { q });
+  },
+
+  searchYtPlaylists(q) {
+    return this.getYt('/search/playlists', { q });
+  },
+
+  getYtChannel(ref, { sort = 'date_desc', offset = 0, limit = 30 } = {}) {
+    return this.getYt('/channel', { ref, sort, offset, limit });
+  },
+
+  getYtChannelPlaylists(ref) {
+    return this.getYt('/channel/playlists', { ref });
+  },
+
+  async getYtPlaylist(playlistId, { offset = 0, limit = 50 } = {}) {
+    const params = new URLSearchParams({ offset, limit });
+    const res = await this.request(`${API_BASE}/yt/playlist/${encodeURIComponent(playlistId)}?${params}`);
+    if (!res.ok) throw new Error(`Failed to fetch playlist: ${res.statusText}`);
     return await res.json();
+  },
+
+  async getYtSubscriptions() {
+    const res = await this.request(`${API_BASE}/yt/subscriptions`);
+    if (!res.ok) throw new Error(`Failed to fetch subscriptions: ${res.statusText}`);
+    return await res.json();
+  },
+
+  async getChannelFilter(channelId) {
+    const res = await this.request(`${API_BASE}/yt/channels/${encodeURIComponent(channelId)}/filter`);
+    if (!res.ok) throw new Error(`Failed to fetch channel filter: ${res.statusText}`);
+    return await res.json();
+  },
+
+  async saveChannelFilter(channelId, filter) {
+    const res = await this.request(`${API_BASE}/yt/channels/${encodeURIComponent(channelId)}/filter`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(filter)
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof body.detail === 'string' ? body.detail : `Failed to save channel filter: ${res.statusText}`);
+    return body;
+  },
+
+  async subscribeYt(kind, sourceId, meta = {}) {
+    const res = await this.request(`${API_BASE}/yt/subscriptions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind, source_id: sourceId, ...meta })
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof body.detail === 'string' ? body.detail : `Failed to subscribe: ${res.statusText}`);
+    return body;
+  },
+
+  async unsubscribeYt(kind, sourceId) {
+    const res = await this.request(`${API_BASE}/yt/subscriptions/${encodeURIComponent(kind)}/${encodeURIComponent(sourceId)}`, {
+      method: 'DELETE'
+    });
+    if (!res.ok) throw new Error(`Failed to unsubscribe: ${res.statusText}`);
   },
 
   async getMoviesHome(filterType = 'all') {

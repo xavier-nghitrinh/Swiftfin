@@ -1033,6 +1033,11 @@ const Player = {
     }
   },
 
+  // Phones (shorter viewport side <= 600px) start at 480p to save data; everything else starts at 1080p
+  defaultQuality() {
+    return Math.min(window.innerWidth, window.innerHeight) <= 600 ? '480p' : '1080p';
+  },
+
   buildQualityMenu(qualities, currentQuality) {
     if (!this.qualityMenu) return;
     this.qualityMenu.innerHTML = '';

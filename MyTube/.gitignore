@@ -2,3 +2,4 @@ data/mytube.db
 data/mytube.db-wal
 data/mytube.db-shm
 data/mytube.db-journal
+data/yt_cookies.txt

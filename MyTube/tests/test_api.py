@@ -61,6 +61,7 @@ def test_playback_defaults_to_original_direct(monkeypatch):
     direct = PlaybackService.get_playback_data("test-video", "user-1", quality="direct")
     assert direct["current_quality"] == "direct"
     assert direct["use_hls"] is False
+    assert all(q["mb_per_hour"] is not None for q in result["qualities"] + direct["qualities"])
 
 
 def test_playback_audio_only_uses_selected_audio_track(monkeypatch):
@@ -105,7 +106,7 @@ def test_playback_audio_only_uses_selected_audio_track(monkeypatch):
     result = PlaybackService.get_playback_data(
         "test-video",
         "user-1",
-        audio_stream_index=2,
+        audio_stream_index="2",
         quality="audio_only",
     )
 
@@ -212,19 +213,6 @@ def temp_db(tmp_path, monkeypatch):
     init_db()
     return tmp_path
 
-def _seed_channel_with_video(channel_id, video_id):
-    with get_db() as conn:
-        conn.execute(
-            "INSERT INTO channels (channel_id, name, folder_path, thumbnail_url, created_at) VALUES (?, ?, '', '', '2024-01-01T00:00:00+00:00')",
-            (channel_id, channel_id.title()),
-        )
-        conn.execute(
-            """INSERT INTO videos (video_id, channel_id, channel_name, title, upload_date, jellyfin_item_id, created_at, updated_at)
-               VALUES (?, ?, ?, ?, '20240101', ?, '2024-01-01T00:00:00+00:00', '2024-01-01T00:00:00+00:00')""",
-            (video_id, channel_id, channel_id.title(), f"Video {video_id}", video_id),
-        )
-        conn.commit()
-
 def _create_user(name):
     resp = client.post("/api/users", json={"name": name})
     assert resp.status_code == 201, resp.text
@@ -239,20 +227,158 @@ def test_user_header_is_required_and_must_match_a_user(temp_db):
     assert resp.status_code == 404
     assert resp.json() == {"detail": "User not found"}
 
-def test_home_feed_only_lists_subscribed_channels(temp_db):
-    _seed_channel_with_video("alpha", "a1")
-    _seed_channel_with_video("beta", "b1")
+YT_ALPHA = "UC" + "a" * 22
+YT_BETA = "UC" + "b" * 22
+
+def _seed_yt_video(video_id, channel_id, upload_date="2024-01-01", duration=600, title=None, view_count=0):
+    with get_db() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO yt_channels (channel_id, name, url, thumbnail_url, last_synced_at, created_at) VALUES (?, 'Yt channel', '', '', '', '2024-01-01T00:00:00+00:00')",
+            (channel_id,),
+        )
+        conn.execute(
+            """INSERT INTO yt_videos (video_id, channel_id, channel_name, title, description, upload_date, duration, thumbnail_url, view_count, last_seen_at, created_at)
+               VALUES (?, ?, 'Yt channel', ?, '', ?, ?, '', ?, '', '2024-01-01T00:00:00+00:00')""",
+            (video_id, channel_id, title or f"Yt {video_id}", upload_date, duration, view_count),
+        )
+        conn.commit()
+
+def test_home_feed_only_lists_subscribed_yt_channels(temp_db):
+    _seed_yt_video("a1", YT_ALPHA)
+    _seed_yt_video("b1", YT_BETA)
     headers = _create_user("Ann")
 
     assert client.get("/api/home", headers=headers).json()["items"] == []
 
-    resp = client.put("/api/channels/alpha/subscription", json={"subscribed": True}, headers=headers)
-    assert resp.json() == {"channel_id": "alpha", "subscribed": True}
+    resp = client.post("/api/yt/subscriptions", json={"kind": "channel", "source_id": YT_ALPHA}, headers=headers)
+    assert resp.status_code == 201, resp.text
     items = client.get("/api/home", headers=headers).json()["items"]
     assert [item["video_id"] for item in items] == ["a1"]
 
+def _seed_yt_playlist(playlist_id, title, video_ids):
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO yt_playlists (playlist_id, title, channel_name, url, thumbnail_url, video_count, last_synced_at, created_at) VALUES (?, ?, '', '', '', ?, '', '2024-01-01T00:00:00+00:00')",
+            (playlist_id, title, len(video_ids)),
+        )
+        for position, video_id in enumerate(video_ids):
+            conn.execute(
+                "INSERT INTO yt_playlist_items (playlist_id, video_id, position) VALUES (?, ?, ?)",
+                (playlist_id, video_id, position),
+            )
+        conn.commit()
+
+def test_music_is_limited_to_subscribed_yt_playlists(temp_db):
+    _seed_yt_video("m1", YT_ALPHA)
+    _seed_yt_video("m2", YT_ALPHA)
+    _seed_yt_playlist("PLmusic", "Chill", ["m1"])
+    headers = _create_user("Ben")
+
+    assert client.get("/api/music/tracks", headers=headers).json()["tracks"] == []
+
+    resp = client.post("/api/yt/subscriptions", json={"kind": "playlist", "source_id": "PLmusic"}, headers=headers)
+    assert resp.status_code == 201, resp.text
+    tracks = client.get("/api/music/tracks", headers=headers).json()["tracks"]
+    assert [t["track_id"] for t in tracks] == ["m1"]
+    assert tracks[0]["stream_url"] == "/api/yt/hls/m1/audio.m3u8"
+    collections = client.get("/api/music/collections", headers=headers).json()["collections"]
+    assert [(c["name"], c["track_count"]) for c in collections] == [("Chill", 1)]
+
+    assert client.post("/api/music/tracks/m2/played", headers=headers).status_code == 404
+    assert client.post("/api/music/tracks/m1/played", headers=headers).status_code < 400
+    home = client.get("/api/music/home", headers=headers).json()
+    assert [c["name"] for c in home["random_collections"]] == ["Chill"]
+    assert [t["track_id"] for t in home["random_tracks"]] == ["m1"]
+
+def test_extractor_skips_untitled_unavailable_entries(temp_db):
+    from youtube_metadata_extractor import __main__ as extractor
+    now = "2024-01-01T00:00:00+00:00"
+    removed = {"id": "dQw4w9WgXcQ", "title": None, "duration": None, "channel": None}
+    available = {"id": "a1b2c3d4e5f", "title": "Real title", "duration": 60, "channel": "Alpha"}
+
+    with get_db() as conn:
+        stored = [extractor._store_entry(conn, entry, extractor._DetailBudget(0), now) for entry in (removed, available)]
+        conn.commit()
+        rows = conn.execute("SELECT video_id, title FROM yt_videos ORDER BY video_id").fetchall()
+
+    assert stored == [None, "a1b2c3d4e5f"]
+    assert [(r["video_id"], r["title"]) for r in rows] == [("a1b2c3d4e5f", "Real title")]
+
+def test_channel_search_reads_channel_renderers_and_skips_invalid_ids():
+    from backend.youtube import live
+    data = {"contents": [
+        {"channelRenderer": {"channelId": "UCSJ4gkVC6NrvII8umztf0Ow", "title": {"simpleText": "Lofi Girl"},
+                             "thumbnail": {"thumbnails": [{"url": "//yt3.example/a=s88"}, {"url": "//yt3.example/a=s176"}]}}},
+        {"channelRenderer": {"channelId": "not-a-channel", "title": {"simpleText": "Broken"}}},
+    ]}
+
+    assert live._channel_cards(data) == [
+        {"id": "UCSJ4gkVC6NrvII8umztf0Ow", "name": "Lofi Girl", "thumbnail": "https://yt3.example/a=s176"},
+    ]
+
+def test_yt_subscription_rejects_unknown_kind(temp_db):
+    headers = _create_user("Ann")
+
+    resp = client.post("/api/yt/subscriptions", json={"kind": "video", "source_id": "dQw4w9WgXcQ"}, headers=headers)
+    assert resp.status_code == 400
+    resp = client.delete("/api/yt/subscriptions/video/dQw4w9WgXcQ", headers=headers)
+    assert resp.status_code == 400
+
+def test_yt_playback_streams_hls_without_a_videos_row(temp_db, monkeypatch):
+    _seed_yt_video("yt1", YT_ALPHA)
+    monkeypatch.setattr(playback_service.live, "video", lambda video_id: {"qualities": [], "audio_tracks": [], "subtitles": []})
+    headers = _create_user("Ann")
+
+    body = client.get("/api/videos/yt1/playback", headers=headers).json()
+    assert body["hls_url"] == "/api/yt/hls/yt1/master.m3u8"
+    assert body["media_type"] == "youtube"
+    assert body["audio_tracks"] == [] and body["subtitles"] == []
+
+    audio = client.get("/api/videos/yt1/playback?mode=audio", headers=headers).json()
+    assert audio["hls_url"] == "/api/yt/hls/yt1/audio.m3u8"
+
+def test_yt_playback_offers_renditions_audio_and_subtitles(temp_db, monkeypatch):
+    _seed_yt_video("yt1", YT_ALPHA)
+    info = {
+        "qualities": [{"height": 1080}, {"height": 480}],
+        "audio_tracks": [
+            {"format_id": "a1", "language": "en", "label": "English (original)", "codec": "mp4a.40.2"},
+            {"format_id": "a2", "language": "fr", "label": "French", "codec": "opus"},
+        ],
+        "default_audio": "a1",
+        "subtitles": [{"lang": "en", "name": "English", "auto": False}],
+    }
+    monkeypatch.setattr(playback_service.live, "video", lambda video_id: info)
+    headers = _create_user("Ann")
+
+    body = client.get("/api/videos/yt1/playback?quality=720p&audio_stream_index=a2", headers=headers).json()
+    assert body["current_quality"] == "480p"
+    assert body["hls_url"] == "/api/yt/hls/yt1/master.m3u8?height=480&audio=a2"
+    assert body["selected_audio_index"] == "a2"
+    assert [q["id"] for q in body["qualities"]] == ["auto", "1080p", "480p"]
+    assert all(q["mb_per_hour"] is not None for q in body["qualities"])
+    assert [t["index"] for t in body["audio_tracks"]] == ["a1", "a2"]
+    assert body["subtitles"][0]["url"] == "/api/yt/video/yt1/subtitle?lang=en&auto=false"
+
+    default = client.get("/api/videos/yt1/playback", headers=headers).json()
+    assert default["current_quality"] == "auto"
+    assert default["selected_audio_index"] == "a1"
+    assert default["hls_url"] == "/api/yt/hls/yt1/master.m3u8"
+
+def test_yt_progress_is_saved_as_youtube_media(temp_db):
+    _seed_yt_video("yt1", YT_ALPHA)
+    headers = _create_user("Ann")
+
+    resp = client.post("/api/videos/yt1/progress", json={"position": 40, "duration": 600}, headers=headers)
+    assert resp.status_code == 200, resp.text
+    with get_db() as conn:
+        row = conn.execute("SELECT media_type, playback_position FROM user_progress WHERE media_id = 'yt1'").fetchone()
+    assert row["media_type"] == "youtube"
+    assert row["playback_position"] == 40
+    assert client.get("/api/videos/yt1/playback", headers=headers).json()["playback_position"] == 40
+
 def test_progress_is_isolated_per_user(temp_db):
-    _seed_channel_with_video("alpha", "a1")
+    _seed_yt_video("a1", YT_ALPHA)
     ann = _create_user("Ann")
     ben = _create_user("Ben")
 
@@ -260,54 +386,16 @@ def test_progress_is_isolated_per_user(temp_db):
     assert resp.status_code == 200
     assert resp.json()["user_id"] == ann["X-MyTube-User"]
 
-    ann_video = client.get("/api/videos/a1", headers=ann).json()
-    ben_video = client.get("/api/videos/a1", headers=ben).json()
+    ann_video = client.get("/api/videos/a1/playback", headers=ann).json()
+    ben_video = client.get("/api/videos/a1/playback", headers=ben).json()
     assert ann_video["playback_position"] == 40
     assert ben_video["playback_position"] == 0
-    assert ben_video["watched"] == 0
-
-def test_duplicate_channel_rows_list_once_with_their_videos(temp_db):
-    _seed_channel_with_video("folder_alpha", "a1")
-    with get_db() as conn:
-        conn.execute(
-            "INSERT INTO channels (channel_id, name, folder_path, thumbnail_url, created_at) VALUES ('UCalpha', 'Folder_Alpha', '', '', '2024-01-01T00:00:00+00:00')"
-        )
-        conn.commit()
-    headers = _create_user("Ann")
-
-    channels = client.get("/api/channels", headers=headers).json()
-    assert [c["channel_id"] for c in channels] == ["folder_alpha"]
-    assert channels[0]["total_videos"] == 1
-
-def test_channel_rows_with_diacritic_or_fullwidth_name_variants_list_once(temp_db):
-    with get_db() as conn:
-        for channel_id, name in [
-            ("d__ng___a_l_", "Dương Địa Lý"),
-            ("UCduong", "Duong Dia Ly"),
-            ("cd_why", "CD Media - Why？"),
-            ("UCcdwhy", "CD Media - Why?"),
-        ]:
-            conn.execute(
-                "INSERT INTO channels (channel_id, name, folder_path, thumbnail_url, created_at) VALUES (?, ?, '', '', '2024-01-01T00:00:00+00:00')",
-                (channel_id, name),
-            )
-        for video_id, channel_id, name in [("d1", "d__ng___a_l_", "Dương Địa Lý"), ("w1", "cd_why", "CD Media - Why？")]:
-            conn.execute(
-                """INSERT INTO videos (video_id, channel_id, channel_name, title, upload_date, jellyfin_item_id, created_at, updated_at)
-                   VALUES (?, ?, ?, 'Video', '20240101', ?, '2024-01-01T00:00:00+00:00', '2024-01-01T00:00:00+00:00')""",
-                (video_id, channel_id, name, video_id),
-            )
-        conn.commit()
-    headers = _create_user("Bao")
-
-    channels = client.get("/api/channels", headers=headers).json()
-    assert sorted(c["channel_id"] for c in channels) == ["cd_why", "d__ng___a_l_"]
-    assert all(c["total_videos"] == 1 for c in channels)
+    assert ben_video["watched"] is False
 
 def test_deleting_user_removes_their_subscriptions_and_progress(temp_db):
-    _seed_channel_with_video("alpha", "a1")
+    _seed_yt_video("a1", YT_ALPHA)
     ann = _create_user("Ann")
-    client.put("/api/channels/alpha/subscription", json={"subscribed": True}, headers=ann)
+    client.post("/api/yt/subscriptions", json={"kind": "channel", "source_id": YT_ALPHA}, headers=ann)
     client.post("/api/videos/a1/progress", json={"position": 40, "duration": 100}, headers=ann)
     with get_db() as conn:
         conn.execute("INSERT INTO user_ai_notes (user_id, media_id, subtitle_label, markdown, created_at) VALUES (?, 'a1', 'English', 'note', '2024-01-01T00:00:00+00:00')", (ann["X-MyTube-User"],))
@@ -318,216 +406,114 @@ def test_deleting_user_removes_their_subscriptions_and_progress(temp_db):
     assert all(u["user_id"] != ann["X-MyTube-User"] for u in client.get("/api/users").json())
     assert client.delete(f"/api/users/{ann['X-MyTube-User']}").status_code == 404
     with get_db() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM user_subscriptions").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM user_yt_subscriptions").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM user_progress").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM user_ai_notes").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM user_ai_messages").fetchone()[0] == 0
 
-def test_migration_backfills_legacy_state_for_xavier(tmp_path, monkeypatch):
-    monkeypatch.setattr(database, "DB_PATH", str(tmp_path / "legacy.db"))
-    init_db()
-    with get_db() as conn:
-        # Recreate a pre-multi-user database: no user tables, legacy columns hold the state
-        for table in ("user_progress", "user_subscriptions", "users"):
-            conn.execute(f"DROP TABLE {table}")
-        conn.execute("INSERT INTO channels (channel_id, name, created_at) VALUES ('c1', 'One', '2024-01-01')")
-        conn.execute("INSERT INTO channels (channel_id, name, created_at) VALUES ('c2', 'Two', '2024-01-01')")
-        conn.execute("""INSERT INTO videos (video_id, channel_id, title, watched, watched_at, playback_position, file_status, created_at, updated_at)
-                        VALUES ('v1', 'c1', 'Watched', 1, '2024-01-02', 0, 'available', '2024-01-01', '2024-01-01')""")
-        conn.execute("""INSERT INTO videos (video_id, channel_id, title, watched, playback_position, file_status, trash_at, created_at, updated_at)
-                        VALUES ('v2', 'c1', 'Trashed', 0, 30, 'trash', '2024-01-03', '2024-01-01', '2024-01-01')""")
-        conn.execute("""INSERT INTO movies (movie_id, title, watched, playback_position, jellyfin_item_id, created_at, updated_at)
-                        VALUES ('m1', 'Movie', 0, 500, 'm1', '2024-01-01', '2024-01-01')""")
-        conn.commit()
-
-    init_db()
-    init_db()
-
-    with get_db() as conn:
-        users = conn.execute("SELECT user_id, name FROM users").fetchall()
-        assert [u["name"] for u in users] == ["xavier"]
-        xavier_id = users[0]["user_id"]
-
-        progress = {r["media_id"]: dict(r) for r in conn.execute(
-            "SELECT * FROM user_progress WHERE user_id = ?", (xavier_id,)
-        )}
-        assert progress["v1"]["watched"] == 1 and progress["v1"]["media_type"] == "youtube"
-        assert progress["v2"]["playback_position"] == 30
-        assert progress["m1"]["playback_position"] == 500 and progress["m1"]["media_type"] == "movie"
-
-        subscribed = {r["channel_id"] for r in conn.execute(
-            "SELECT channel_id FROM user_subscriptions WHERE user_id = ?", (xavier_id,)
-        )}
-        assert subscribed == {"c1", "c2"}
-
-        restored = conn.execute("SELECT file_status, trash_at FROM videos WHERE video_id = 'v2'").fetchone()
-        assert restored["file_status"] == "available" and restored["trash_at"] is None
-        assert conn.execute("SELECT COUNT(*) FROM videos WHERE file_status = 'trash'").fetchone()[0] == 0
-
-
-def _seed_dated_video(video_id, channel_id, upload_date, file_path="", jellyfin_item_id=None):
-    with get_db() as conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO channels (channel_id, name, folder_path, thumbnail_url, created_at) VALUES (?, ?, '', '', '2024-01-01T00:00:00+00:00')",
-            (channel_id, channel_id.title()),
-        )
-        conn.execute(
-            """INSERT INTO videos (video_id, channel_id, channel_name, title, upload_date, file_path, file_status, jellyfin_item_id, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, 'available', ?, '2024-01-01T00:00:00+00:00', '2024-01-01T00:00:00+00:00')""",
-            (video_id, channel_id, channel_id.title(), f"Video {video_id}", upload_date, file_path, jellyfin_item_id or video_id),
-        )
-        conn.commit()
-
-def _video_ids():
-    with get_db() as conn:
-        return [r["video_id"] for r in conn.execute("SELECT video_id FROM videos ORDER BY video_id")]
-
-def test_gone_soon_lists_subscribed_videos_oldest_first_in_batches(temp_db):
-    _seed_dated_video("new", "alpha", "2024-06-01")
-    _seed_dated_video("old", "alpha", "2023-01-01")
-    _seed_dated_video("mid", "alpha", "2023-06-01")
-    _seed_dated_video("other", "beta", "2022-01-01")
-    headers = _create_user("Ann")
-    client.put("/api/channels/alpha/subscription", json={"subscribed": True}, headers=headers)
-
-    first = client.get("/api/gone-soon?limit=2", headers=headers).json()
-    assert [item["video_id"] for item in first["items"]] == ["old", "mid"]
-    assert first["has_more"] is True
-
-    second = client.get("/api/gone-soon?limit=2&offset=2", headers=headers).json()
-    assert [item["video_id"] for item in second["items"]] == ["new"]
-    assert second["has_more"] is False
-
-def test_gone_soon_can_include_watched_videos(temp_db):
-    _seed_dated_video("old", "alpha", "2023-01-01")
-    _seed_dated_video("new", "alpha", "2024-06-01")
-    headers = _create_user("Ann")
-    client.put("/api/channels/alpha/subscription", json={"subscribed": True}, headers=headers)
-    client.post("/api/videos/old/progress", json={"position": 100, "duration": 100}, headers=headers)
-
-    unplayed = client.get("/api/gone-soon", headers=headers).json()["items"]
-    assert [item["video_id"] for item in unplayed] == ["new"]
-
-    everything = client.get("/api/gone-soon?unplayed_only=false", headers=headers).json()["items"]
-    assert [item["video_id"] for item in everything] == ["old", "new"]
-
-def test_gone_soon_puts_videos_watched_by_anyone_before_older_unwatched(temp_db):
-    _seed_dated_video("ancient", "alpha", "2020-01-01")
-    _seed_dated_video("watched", "alpha", "2024-06-01")
-    headers = _create_user("Ann")
-    client.put("/api/channels/alpha/subscription", json={"subscribed": True}, headers=headers)
-    client.post("/api/videos/watched/progress", json={"position": 100, "duration": 100}, headers=headers)
-
-    everything = client.get("/api/gone-soon?unplayed_only=false", headers=headers).json()["items"]
-    assert [item["video_id"] for item in everything] == ["watched", "ancient"]
-
-def test_continue_watching_spans_all_channels_and_skips_finished_or_barely_started(temp_db):
-    _seed_dated_video("subscribed", "alpha", "2024-01-01")
-    _seed_dated_video("other", "beta", "2024-01-02")
-    _seed_dated_video("barely", "beta", "2024-01-03")
-    _seed_dated_video("finished", "beta", "2024-01-04")
-    headers = _create_user("Ann")
-    client.put("/api/channels/alpha/subscription", json={"subscribed": True}, headers=headers)
-    client.post("/api/videos/subscribed/progress", json={"position": 40, "duration": 100}, headers=headers)
-    client.post("/api/videos/other/progress", json={"position": 60, "duration": 100}, headers=headers)
-    client.post("/api/videos/barely/progress", json={"position": 3, "duration": 100}, headers=headers)
-    client.post("/api/videos/finished/progress", json={"position": 100, "duration": 100}, headers=headers)
-
-    items = client.get("/api/continue-watching", headers=headers).json()["items"]
-    assert sorted(item["video_id"] for item in items) == ["other", "subscribed"]
-
 def test_unwatched_recent_count_only_covers_subscribed_videos_from_last_day(temp_db):
     today = datetime.now(timezone.utc).date()
-    _seed_dated_video("fresh", "alpha", today.isoformat())
-    _seed_dated_video("fresh_watched", "alpha", today.isoformat())
-    _seed_dated_video("fresh_other", "beta", today.isoformat())
-    _seed_dated_video("stale", "alpha", (today - timedelta(days=3)).isoformat())
+    _seed_yt_video("fresh", YT_ALPHA, today.isoformat())
+    _seed_yt_video("fresh_watched", YT_ALPHA, today.isoformat())
+    _seed_yt_video("fresh_other", YT_BETA, today.isoformat())
+    _seed_yt_video("stale", YT_ALPHA, (today - timedelta(days=3)).isoformat())
     headers = _create_user("Ann")
-    client.put("/api/channels/alpha/subscription", json={"subscribed": True}, headers=headers)
+    resp = client.post("/api/yt/subscriptions", json={"kind": "channel", "source_id": YT_ALPHA}, headers=headers)
+    assert resp.status_code == 201, resp.text
     client.post("/api/videos/fresh_watched/progress", json={"position": 100, "duration": 100}, headers=headers)
 
     assert client.get("/api/stats", headers=headers).json()["unwatched_recent_videos"] == 1
 
-def test_space_cleanup_deletes_oldest_videos_until_under_limit(temp_db, tmp_path, monkeypatch):
-    import backend.cleanup_service as cleanup_service
+def test_channel_filter_applies_keyword_or_length_and_views_per_channel(temp_db):
+    _seed_yt_video("py", YT_ALPHA, duration=600, title="Python basics", view_count=500)
+    _seed_yt_video("rust", YT_ALPHA, duration=600, title="Rust advanced", view_count=500)
+    _seed_yt_video("upper", YT_ALPHA, duration=600, title="PYTHON caps", view_count=500)
+    _seed_yt_video("go", YT_ALPHA, duration=600, title="Go intro", view_count=500)
+    _seed_yt_video("short", YT_ALPHA, duration=60, title="Python short", view_count=500)
+    _seed_yt_video("long", YT_ALPHA, duration=7200, title="Python long", view_count=500)
+    _seed_yt_video("quiet", YT_ALPHA, duration=600, title="Python quiet", view_count=5)
+    _seed_yt_video("beta", YT_BETA, duration=600, title="Go beta", view_count=5)
+    ann = _create_user("Ann")
+    bob = _create_user("Bob")
+    for headers in (ann, bob):
+        for channel_id in (YT_ALPHA, YT_BETA):
+            resp = client.post("/api/yt/subscriptions", json={"kind": "channel", "source_id": channel_id}, headers=headers)
+            assert resp.status_code == 201, resp.text
 
-    media = tmp_path / "media" / "alpha"
-    media.mkdir(parents=True)
-    jellyfin_deleted = []
-    monkeypatch.setattr(cleanup_service, "REMOTE_MEDIA_DIR", str(tmp_path / "media"))
-    monkeypatch.setattr(cleanup_service, "MAX_MEDIA_GB", 2.5 / 1024)  # 2.5 MiB
-    monkeypatch.setattr(cleanup_service.jellyfin, "delete_item", lambda item_id: jellyfin_deleted.append(item_id) or True)
-    monkeypatch.setattr(cleanup_service.jellyfin, "trigger_refresh", lambda: True)
-    for name, date in [("old", "2023-01-01"), ("mid", "2023-06-01"), ("new", "2024-06-01")]:
-        path = media / f"{name}.mp4"
-        path.write_bytes(b"x" * 1024 * 1024)
-        (media / f"{name}.info.json").write_text("{}")
-        _seed_dated_video(name, "alpha", date, file_path=str(path))
+    resp = client.put(
+        f"/api/yt/channels/{YT_ALPHA}/filter",
+        json={"keyword": "python|rust", "min_minutes": 5, "max_minutes": 20, "min_views": 100},
+        headers=ann,
+    )
+    assert resp.status_code == 200, resp.text
 
-    result = cleanup_service.CleanupService.run_space_cleanup()
+    ann_ids = {item["video_id"] for item in client.get("/api/home", headers=ann).json()["items"]}
+    assert ann_ids == {"py", "rust", "upper", "beta"}
+    bob_ids = {item["video_id"] for item in client.get("/api/home", headers=bob).json()["items"]}
+    assert {"go", "quiet", "short", "long"} <= bob_ids
 
-    assert result["deleted"] == ["old"]
-    assert jellyfin_deleted == ["old"]
-    assert not (media / "old.mp4").exists()
-    assert not (media / "old.info.json").exists()
-    assert (media / "mid.mp4").exists()
-    assert _video_ids() == ["mid", "new"]
-
-def test_space_cleanup_deletes_watched_videos_before_older_unwatched(temp_db, tmp_path, monkeypatch):
-    import backend.cleanup_service as cleanup_service
-
-    media = tmp_path / "media" / "alpha"
-    media.mkdir(parents=True)
-    monkeypatch.setattr(cleanup_service, "REMOTE_MEDIA_DIR", str(tmp_path / "media"))
-    monkeypatch.setattr(cleanup_service, "MAX_MEDIA_GB", 1.5 / 1024)  # 1.5 MiB; 3 MiB on disk
-    monkeypatch.setattr(cleanup_service.jellyfin, "delete_item", lambda item_id: True)
-    monkeypatch.setattr(cleanup_service.jellyfin, "trigger_refresh", lambda: True)
-    for name, date in [("old", "2023-01-01"), ("mid", "2023-06-01"), ("watched", "2024-06-01")]:
-        path = media / f"{name}.mp4"
-        path.write_bytes(b"x" * 1024 * 1024)
-        _seed_dated_video(name, "alpha", date, file_path=str(path))
+def test_channel_filter_validates_range_normalizes_keywords_and_clears_when_empty(temp_db):
     headers = _create_user("Ann")
-    client.post("/api/videos/watched/progress", json={"position": 100, "duration": 100}, headers=headers)
+    url = f"/api/yt/channels/{YT_ALPHA}/filter"
 
-    result = cleanup_service.CleanupService.run_space_cleanup()
+    resp = client.put(url, json={"min_minutes": 30, "max_minutes": 10}, headers=headers)
+    assert resp.status_code == 400
 
-    assert result["deleted"] == ["watched", "old"]
-    assert _video_ids() == ["mid"]
+    resp = client.put(url, json={"keyword": " python | | rust "}, headers=headers)
+    assert resp.json()["keyword"] == "python|rust"
 
-def test_local_files_and_rows_survive_when_jellyfin_refuses_delete(temp_db, tmp_path, monkeypatch):
-    import backend.cleanup_service as cleanup_service
+    client.put(url, json={}, headers=headers)
+    assert client.get(url, headers=headers).json()["keyword"] is None
 
-    path = tmp_path / "keep.mp4"
-    path.write_bytes(b"x")
-    _seed_dated_video("keep", "alpha", "2023-01-01", file_path=str(path))
-    monkeypatch.setattr(cleanup_service.jellyfin, "delete_item", lambda item_id: False)
+def test_continue_watching_lists_recent_unfinished_youtube_videos(temp_db):
+    for i in range(12):
+        _seed_yt_video(f"v{i}", YT_ALPHA)
+    _seed_yt_video("done", YT_ALPHA)
+    headers = _create_user("Ann")
+    for i in range(12):
+        client.post(f"/api/videos/v{i}/progress", json={"position": 100, "duration": 600}, headers=headers)
+    client.post("/api/videos/done/progress", json={"position": 100, "duration": 600}, headers=headers)
+    client.post("/api/videos/done/watched", headers=headers)
+    with get_db() as conn:
+        for i in range(12):
+            conn.execute(
+                "UPDATE user_progress SET updated_at = ? WHERE media_id = ?",
+                (f"2024-01-{i + 1:02d}T00:00:00+00:00", f"v{i}"),
+            )
+        conn.commit()
 
-    result = cleanup_service.CleanupService.delete_permanently("keep")
+    items = client.get("/api/home/continue-watching", headers=headers).json()["items"]
+    assert [item["video_id"] for item in items] == [f"v{i}" for i in range(11, 1, -1)]
 
-    assert result["status"] == "error"
-    assert path.exists()
-    assert _video_ids() == ["keep"]
+def test_video_details_reads_database_only_for_youtube(temp_db, monkeypatch):
+    _seed_yt_video("a1", YT_ALPHA, title="Stored title")
+    headers = _create_user("Ann")
 
-def test_scan_drops_rows_missing_from_jellyfin_but_not_on_empty_fetch(temp_db, monkeypatch):
+    def fail(video_id):
+        raise AssertionError("details must not call yt-dlp")
+    monkeypatch.setattr(playback_service.live, "video", fail)
+
+    resp = client.get("/api/videos/a1/details", headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["title"] == "Stored title"
+    assert client.get("/api/videos/missing/details", headers=headers).status_code == 404
+
+def test_scan_leaves_youtube_library_untouched(temp_db, monkeypatch):
     import backend.scanner as scanner
 
-    _seed_dated_video("kept", "alpha", "2023-01-01", file_path="/media/alpha/kept.mp4", jellyfin_item_id="jf-kept")
-    _seed_dated_video("gone", "alpha", "2023-01-01", file_path="/media/alpha/gone.mp4", jellyfin_item_id="jf-gone")
-    monkeypatch.setattr(scanner, "sync_movies", lambda: {})
+    _seed_yt_video("yt1", YT_ALPHA)
+    monkeypatch.setattr(scanner, "sync_movies", lambda: {"removed_movies": 0})
     monkeypatch.setattr(scanner, "sync_shows_and_episodes", lambda: {})
-    monkeypatch.setattr(scanner, "sync_missing_thumbnails_to_sqlite", lambda *args, **kwargs: 0)
 
-    monkeypatch.setattr(scanner.jellyfin, "get_library_items", lambda: [])
+    def _fail(*args, **kwargs):
+        raise AssertionError("scan must not fetch the legacy YouTube library")
+
+    monkeypatch.setattr(scanner.jellyfin, "get_library_items", _fail)
+
     scanner.scan_and_sync()
-    assert _video_ids() == ["gone", "kept"]
 
-    monkeypatch.setattr(
-        scanner.jellyfin, "get_library_items",
-        lambda: [{"Id": "jf-kept", "Path": "/media/alpha/kept.mp4"}],
-    )
-    result = scanner.scan_and_sync()
-    assert _video_ids() == ["kept"]
-    assert result["removed_videos"] == 1
+    with get_db() as conn:
+        assert [r["video_id"] for r in conn.execute("SELECT video_id FROM yt_videos")] == ["yt1"]
 
 def _seed_movie(movie_id):
     with get_db() as conn:
@@ -623,30 +609,17 @@ def test_api():
     assert resp.status_code == 200, resp.text
     feed = resp.json()
     print(f"  Total unwatched: {feed['total']}, Returned items: {len(feed['items'])}")
-    assert len(feed["items"]) > 0
-    sample_video = feed["items"][0]
+    assert isinstance(feed["items"], list)
+    if feed["items"]:
+        sample_video = feed["items"][0]
+    else:
+        with get_db() as conn:
+            sample_video = dict(conn.execute("SELECT video_id, title, upload_date FROM yt_videos LIMIT 1").fetchone())
     sample_vid = sample_video["video_id"]
     print(f"  Sample video: {sample_vid} - '{sample_video['title']}' ({sample_video['upload_date']})")
 
-    # 3. Channels
-    print("\n[3] Testing /api/channels...")
-    resp = client.get("/api/channels", headers=headers)
-    assert resp.status_code == 200, resp.text
-    channels = resp.json()
-    print(f"  Total channels: {len(channels)}")
-    sample_ch = channels[0]
-    sample_cid = sample_ch["channel_id"]
-    print(f"  Sample channel: {sample_cid} - '{sample_ch['name']}' (Unwatched: {sample_ch['unwatched_count']}/{sample_ch['total_videos']})")
-
-    # 4. Channel Videos
-    print(f"\n[4] Testing /api/channels/{sample_cid}/videos...")
-    resp = client.get(f"/api/channels/{sample_cid}/videos?filter_type=all&limit=5", headers=headers)
-    assert resp.status_code == 200, resp.text
-    ch_videos = resp.json()
-    print(f"  Channel videos count: {ch_videos['total']}")
-
-    # 5. Playback Info
-    print(f"\n[5] Testing /api/videos/{sample_vid}/playback...")
+    # 3. Playback Info
+    print(f"\n[3] Testing /api/videos/{sample_vid}/playback...")
     resp = client.get(f"/api/videos/{sample_vid}/playback", headers=headers)
     assert resp.status_code == 200, resp.text
     pb = resp.json()
@@ -654,10 +627,11 @@ def test_api():
     print(f"  HLS URL: {pb['hls_url']}")
     print(f"  Audio tracks count: {len(pb['audio_tracks'])}")
     print(f"  Subtitles count: {len(pb['subtitles'])}")
-    assert "stream.mkv" in pb["stream_url"]
+    assert pb["media_type"] == "youtube" and pb["use_hls"] is True and pb["hls_url"]
+    assert pb["stream_url"] is None
 
-    # 6. Progress & Auto-watch threshold (< 30s remaining)
-    print("\n[6] Testing /api/videos/{id}/progress...")
+    # 4. Progress & Auto-watch threshold (< 30s remaining)
+    print("\n[4] Testing /api/videos/{id}/progress...")
     # Test normal progress (not watched)
     resp = client.post(f"/api/videos/{sample_vid}/progress", json={"position": 10.0, "duration": 100.0}, headers=headers)
     assert resp.status_code == 200
@@ -677,15 +651,8 @@ def test_api():
     assert resp.status_code == 200
     print("  Reverted to unwatched status successfully.")
 
-    # 7. Search
-    print("\n[7] Testing /api/search...")
-    resp = client.get("/api/search?q=VTV", headers=headers)
-    assert resp.status_code == 200
-    search_res = resp.json()
-    print(f"  Search for 'VTV' found {len(search_res)} videos.")
-
-    # 8. Frontend Static Files
-    print("\n[8] Testing Frontend Static Files...")
+    # 5. Frontend Static Files
+    print("\n[5] Testing Frontend Static Files...")
     resp = client.get("/")
     assert resp.status_code == 200
     assert "MyTube" in resp.text

@@ -1,29 +1,29 @@
-import sqlite3
-import unicodedata
-from typing import List, Dict, Any, Optional
-from backend.database import get_db
-from backend.user_service import UserService
-
-
-def channel_name_key(name: Optional[str]) -> str:
-    """Key that treats accents, full-width punctuation, and letter case as the same name.
-
-    Must match channelNameKey in frontend/js/app.js, which joins scraper config names to channels.
-    """
-    decomposed = unicodedata.normalize("NFKD", name or "")
-    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
-    return " ".join(stripped.replace("đ", "d").replace("Đ", "D").casefold().split())
+from typing import List, Dict, Any
+from backend.database import get_db, now_iso
 
 # Joins the requesting user's watch state for YouTube videos; binds user_id first.
 YOUTUBE_PROGRESS_JOIN = "LEFT JOIN user_progress p ON p.media_id = v.video_id AND p.user_id = ? AND p.media_type = 'youtube'"
 
-VIDEO_LIST_COLUMNS = """
+YT_VIDEO_LIST_COLUMNS = """
                     v.video_id, v.channel_id, v.channel_name, v.title, v.description,
-                    v.upload_date, v.duration, v.thumbnail_url, v.jellyfin_item_id,
+                    v.upload_date, v.duration, v.thumbnail_url, v.view_count, NULL AS jellyfin_item_id,
                     COALESCE(p.watched, 0) AS watched, p.watched_at,
-                    COALESCE(p.playback_position, 0) AS playback_position, v.file_status,
-                    COALESCE(c.thumbnail_url, '') AS channel_thumbnail_url
+                    COALESCE(p.playback_position, 0) AS playback_position, 'available' AS file_status,
+                    COALESCE(c.thumbnail_url, '') AS channel_thumbnail_url, 'youtube' AS media_type
 """
+
+# Joins the requesting user's home-feed filter for the video's channel; binds user_id.
+CHANNEL_FILTER_JOIN = "LEFT JOIN user_yt_channel_filters f ON f.user_id = ? AND f.channel_id = v.channel_id"
+
+# A video passes when its channel has no filter, or it meets every criterion that is set.
+CHANNEL_FILTER_PASSES = """(f.channel_id IS NULL OR (
+    (f.keyword IS NULL OR yt_keyword_match(v.title, f.keyword))
+    AND (f.min_minutes IS NULL OR v.duration >= f.min_minutes * 60)
+    AND (f.max_minutes IS NULL OR v.duration <= f.max_minutes * 60)
+    AND (f.min_views IS NULL OR COALESCE(v.view_count, 0) >= f.min_views)
+))"""
+
+FILTER_FIELDS = ("keyword", "min_minutes", "max_minutes", "min_views")
 
 class FeedService:
     @staticmethod
@@ -34,26 +34,27 @@ class FeedService:
         params: List[Any],
         limit: int,
         offset: int,
-        order_sql: str = "v.upload_date DESC, v.video_id DESC",
     ) -> Dict[str, Any]:
         where_sql = " AND ".join(where_clauses)
+        joins = f"{YOUTUBE_PROGRESS_JOIN} {CHANNEL_FILTER_JOIN}"
+        join_params = [user_id, user_id]
 
         cursor.execute(
-            f"SELECT COUNT(*) FROM videos v {YOUTUBE_PROGRESS_JOIN} WHERE {where_sql}",
-            [user_id] + params,
+            f"SELECT COUNT(*) FROM yt_videos v {joins} WHERE {where_sql}",
+            join_params + params,
         )
         total = cursor.fetchone()[0]
 
         query = f"""
-                SELECT {VIDEO_LIST_COLUMNS}
-                FROM videos v
-                LEFT JOIN channels c ON v.channel_id = c.channel_id
-                {YOUTUBE_PROGRESS_JOIN}
+                SELECT {YT_VIDEO_LIST_COLUMNS}
+                FROM yt_videos v
+                LEFT JOIN yt_channels c ON v.channel_id = c.channel_id
+                {joins}
                 WHERE {where_sql}
-                ORDER BY {order_sql}
+                ORDER BY v.upload_date DESC, v.video_id DESC
                 LIMIT ? OFFSET ?
             """
-        cursor.execute(query, [user_id] + params + [limit, offset])
+        cursor.execute(query, join_params + params + [limit, offset])
         rows = [dict(row) for row in cursor.fetchall()]
 
         return {
@@ -66,32 +67,21 @@ class FeedService:
 
     @staticmethod
     def get_home_feed(user_id: str, limit: int = 50, offset: int = 0, unplayed_only: bool = True) -> Dict[str, Any]:
-        """Fetch the user's subscription feed: latest available videos from subscribed channels."""
+        """Fetch the user's subscription feed: latest YouTube videos from subscribed channels and playlists, after per-channel filters."""
         with get_db() as conn:
             cursor = conn.cursor()
             where_clauses = [
-                "v.file_status = 'available'",
-                "v.channel_id IN (SELECT channel_id FROM user_subscriptions WHERE user_id = ?)",
+                """(v.channel_id IN (
+                        SELECT source_id FROM user_yt_subscriptions WHERE user_id = ? AND kind = 'channel'
+                    )
+                    OR v.video_id IN (
+                        SELECT i.video_id FROM yt_playlist_items i
+                        JOIN user_yt_subscriptions s ON s.source_id = i.playlist_id AND s.kind = 'playlist'
+                        WHERE s.user_id = ?
+                    ))""",
+                CHANNEL_FILTER_PASSES,
             ]
-            params: List[Any] = [user_id]
-            if unplayed_only:
-                where_clauses.append("COALESCE(p.watched, 0) = 0")
-            return FeedService._paginated_videos(cursor, user_id, where_clauses, params, limit, offset)
-
-    @staticmethod
-    def get_gone_soon(user_id: str, limit: int = 50, offset: int = 0, unplayed_only: bool = True) -> Dict[str, Any]:
-        """Subscribed available videos in space cleanup order: the next candidates for automatic deletion.
-
-        Videos watched by any user come first, then unwatched ones. Within each group, oldest upload_date
-        first, then ingest time as a tiebreaker. Videos without an upload_date sort last in their group.
-        """
-        with get_db() as conn:
-            cursor = conn.cursor()
-            where_clauses = [
-                "v.file_status = 'available'",
-                "v.channel_id IN (SELECT channel_id FROM user_subscriptions WHERE user_id = ?)",
-            ]
-            params: List[Any] = [user_id]
+            params: List[Any] = [user_id, user_id]
             if unplayed_only:
                 where_clauses.append("COALESCE(p.watched, 0) = 0")
             return FeedService._paginated_videos(
@@ -101,215 +91,101 @@ class FeedService:
                 params,
                 limit,
                 offset,
-                order_sql="""EXISTS (
-                    SELECT 1 FROM user_progress wp
-                    WHERE wp.media_id = v.video_id AND wp.media_type = 'youtube' AND wp.watched = 1
-                ) DESC, (v.upload_date IS NULL), v.upload_date ASC, v.created_at ASC, v.video_id ASC""",
             )
 
     @staticmethod
-    def get_continue_watching(user_id: str, limit: int = 50, offset: int = 0) -> Dict[str, Any]:
-        """Partly watched available videos from any channel, most recently played first."""
+    def get_continue_watching(user_id: str, limit: int = 10) -> Dict[str, Any]:
+        """Most recently played YouTube videos the user has started but not finished."""
         with get_db() as conn:
             cursor = conn.cursor()
-            where_clauses = [
-                "v.file_status = 'available'",
-                "COALESCE(p.watched, 0) = 0",
-                "COALESCE(p.playback_position, 0) > 5",
-            ]
-            return FeedService._paginated_videos(
-                cursor,
-                user_id,
-                where_clauses,
-                [],
-                limit,
-                offset,
-                order_sql="p.updated_at DESC, v.video_id DESC",
-            )
-
-    @staticmethod
-    def _fetch_channels(cursor, user_id: str, where_sql: str = "", where_params: tuple = (), order_sql: str = "") -> List[Dict[str, Any]]:
-        query = f"""
-            SELECT
-                c.channel_id,
-                c.name,
-                c.thumbnail_url,
-                CASE WHEN s.user_id IS NULL THEN 0 ELSE 1 END AS subscribed,
-                COUNT(v.video_id) AS total_videos,
-                COALESCE(SUM(CASE WHEN v.video_id IS NOT NULL AND COALESCE(p.watched, 0) = 0 THEN 1 ELSE 0 END), 0) AS unwatched_count,
-                COALESCE(SUM(v.file_size_bytes), 0) AS total_size_bytes,
-                MAX(v.upload_date) AS latest_upload_date
-            FROM channels c
-            LEFT JOIN user_subscriptions s ON s.channel_id = c.channel_id AND s.user_id = ?
-            LEFT JOIN videos v ON v.channel_id = c.channel_id AND v.file_status = 'available'
-            LEFT JOIN user_progress p ON p.media_id = v.video_id AND p.user_id = ? AND p.media_type = 'youtube'
-            {where_sql}
-            GROUP BY c.channel_id, c.name, c.thumbnail_url, s.user_id
-            {order_sql}
-        """
-        cursor.execute(query, [user_id, user_id, *where_params])
-        rows = []
-        for row in cursor.fetchall():
-            d = dict(row)
-            d["subscribed"] = bool(d["subscribed"])
-            rows.append(d)
-        return rows
-
-    @staticmethod
-    def get_channels(user_id: str, subscription: str = "all") -> List[Dict[str, Any]]:
-        """All channels with the user's subscription flag and per-user unwatched counts.
-
-        The DB can hold several channel rows with the same name (for example a folder-based ID
-        and a YouTube ID from an older path). Only one row per name is listed: the one with the
-        most videos, so the duplicate empty rows don't appear. Names are compared with channel_name_key.
-        """
-        with get_db() as conn:
-            rows = FeedService._fetch_channels(conn.cursor(), user_id)
-
-        canonical: Dict[str, Dict[str, Any]] = {}
-        for row in rows:
-            key = channel_name_key(row["name"])
-            best = canonical.get(key)
-            if best is None or (row["total_videos"], row["channel_id"]) > (best["total_videos"], best["channel_id"]):
-                canonical[key] = row
-
-        channels = list(canonical.values())
-        if subscription == "subscribed":
-            channels = [c for c in channels if c["subscribed"]]
-        elif subscription == "unsubscribed":
-            channels = [c for c in channels if not c["subscribed"]]
-        channels.sort(key=lambda c: (c["unwatched_count"] or 0, c["latest_upload_date"] or ""), reverse=True)
-        return channels
-
-    @staticmethod
-    def get_channel_detail(channel_id: str, user_id: str) -> Optional[Dict[str, Any]]:
-        with get_db() as conn:
-            rows = FeedService._fetch_channels(conn.cursor(), user_id, "WHERE c.channel_id = ?", (channel_id,))
-            return rows[0] if rows else None
-
-    @staticmethod
-    def get_channel_videos(
-        channel_id: str,
-        user_id: str,
-        filter_type: str = "all", # 'all' or 'unwatched'
-        limit: int = 50,
-        offset: int = 0
-    ) -> Dict[str, Any]:
-        with get_db() as conn:
-            cursor = conn.cursor()
-            
-            where_clauses = ["v.channel_id = ?", "v.file_status = 'available'"]
-            params = [channel_id]
-            
-            if filter_type == "unwatched":
-                where_clauses.append("COALESCE(p.watched, 0) = 0")
-
-            return FeedService._paginated_videos(cursor, user_id, where_clauses, params, limit, offset)
-
-    @staticmethod
-    def get_video(video_id: str, user_id: str) -> Optional[Dict[str, Any]]:
-        with get_db() as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT v.*, COALESCE(c.thumbnail_url, '') AS channel_thumbnail_url
-                FROM videos v
-                LEFT JOIN channels c ON v.channel_id = c.channel_id
-                WHERE v.video_id = ?
-            """, (video_id,))
-            row = cursor.fetchone()
-            if not row:
-                return None
-            video = dict(row)
-            video.update(UserService.progress_fields(UserService.get_progress(cursor, user_id, video_id)))
-            return video
-
-    @staticmethod
-    def search(query_str: str, user_id: str, limit: int = 50) -> List[Dict[str, Any]]:
-        with get_db() as conn:
-            cursor = conn.cursor()
-            like_pat = f"%{query_str}%"
-            results = []
-
-            # 1. Videos
-            cursor.execute("""
-                SELECT 
-                    v.video_id, v.channel_id, v.channel_name, v.title,
-                    v.upload_date, v.duration, v.thumbnail_url, v.jellyfin_item_id,
-                    COALESCE(p.watched, 0) AS watched, COALESCE(p.playback_position, 0) AS playback_position, v.file_status,
-                    COALESCE(c.thumbnail_url, '') AS channel_thumbnail_url,
-                    'youtube' AS media_type
-                FROM videos v
-                LEFT JOIN channels c ON v.channel_id = c.channel_id
-                LEFT JOIN user_progress p ON p.media_id = v.video_id AND p.user_id = ? AND p.media_type = 'youtube'
-                WHERE (v.title LIKE ? OR v.channel_name LIKE ?) AND v.file_status = 'available'
-                  AND v.channel_id IN (SELECT channel_id FROM user_subscriptions WHERE user_id = ?)
-                ORDER BY v.upload_date DESC
+            cursor.execute(f"""
+                SELECT {YT_VIDEO_LIST_COLUMNS}
+                FROM user_progress p
+                JOIN yt_videos v ON v.video_id = p.media_id
+                LEFT JOIN yt_channels c ON v.channel_id = c.channel_id
+                WHERE p.user_id = ? AND p.media_type = 'youtube' AND p.watched = 0 AND p.playback_position > 0
+                ORDER BY p.updated_at DESC
                 LIMIT ?
-            """, (user_id, like_pat, like_pat, user_id, limit))
-            results.extend([dict(row) for row in cursor.fetchall()])
+            """, (user_id, limit))
+            return {"items": [dict(row) for row in cursor.fetchall()]}
 
-            # 2. Movies
-            cursor.execute("""
-                SELECT 
-                    movie_id AS video_id, 'movies' AS channel_id, CAST(release_year AS TEXT) AS channel_name,
-                    title, premiere_date AS upload_date, duration, COALESCE(poster_url, backdrop_url) AS thumbnail_url,
-                    jellyfin_item_id, COALESCE(p.watched, 0) AS watched, COALESCE(p.playback_position, 0) AS playback_position, file_status, '' AS channel_thumbnail_url,
-                    'movie' AS media_type
-                FROM movies
-                LEFT JOIN user_progress p ON p.media_id = movies.movie_id AND p.user_id = ? AND p.media_type = 'movie'
-                WHERE (title LIKE ? OR overview LIKE ?) AND file_status = 'available'
-                ORDER BY release_year DESC
-                LIMIT ?
-            """, (user_id, like_pat, like_pat, limit))
-            results.extend([dict(row) for row in cursor.fetchall()])
+    @staticmethod
+    def get_channel_filter(user_id: str, channel_id: str) -> Dict[str, Any]:
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT keyword, min_minutes, max_minutes, min_views FROM user_yt_channel_filters WHERE user_id = ? AND channel_id = ?",
+                (user_id, channel_id),
+            ).fetchone()
+        values = dict(row) if row else {field: None for field in FILTER_FIELDS}
+        return {"channel_id": channel_id, **values}
 
-            # 3. Shows
-            cursor.execute("""
-                SELECT 
-                    show_id AS video_id, show_id AS channel_id, title AS channel_name,
-                    title, CAST(start_year AS TEXT) AS upload_date, 0 AS duration, COALESCE(poster_url, backdrop_url) AS thumbnail_url,
-                    jellyfin_item_id, 0 AS watched, 0 AS playback_position, file_status, '' AS channel_thumbnail_url,
-                    'show' AS media_type
-                FROM shows
-                WHERE (title LIKE ? OR overview LIKE ?) AND file_status = 'available'
-                ORDER BY start_year DESC
-                LIMIT ?
-            """, (like_pat, like_pat, limit))
-            results.extend([dict(row) for row in cursor.fetchall()])
-
-            return results[:limit]
+    @staticmethod
+    def set_channel_filter(user_id: str, channel_id: str, values: Dict[str, Any]) -> Dict[str, Any]:
+        """Save a channel filter; a filter with no criteria is removed. Keywords are '|'-separated, lengths in minutes."""
+        terms = [term.strip() for term in (values.get("keyword") or "").split("|")]
+        keyword = "|".join(term for term in terms if term) or None
+        stored = {
+            "keyword": keyword,
+            "min_minutes": values.get("min_minutes"),
+            "max_minutes": values.get("max_minutes"),
+            "min_views": values.get("min_views"),
+        }
+        with get_db() as conn:
+            if all(stored[field] is None for field in FILTER_FIELDS):
+                conn.execute("DELETE FROM user_yt_channel_filters WHERE user_id = ? AND channel_id = ?", (user_id, channel_id))
+            else:
+                conn.execute(
+                    """INSERT INTO user_yt_channel_filters (user_id, channel_id, keyword, min_minutes, max_minutes, min_views, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT (user_id, channel_id) DO UPDATE SET
+                           keyword = excluded.keyword, min_minutes = excluded.min_minutes,
+                           max_minutes = excluded.max_minutes, min_views = excluded.min_views,
+                           updated_at = excluded.updated_at""",
+                    (user_id, channel_id, keyword, stored["min_minutes"], stored["max_minutes"], stored["min_views"], now_iso()),
+                )
+            conn.commit()
+        return {"channel_id": channel_id, **stored}
 
     @staticmethod
     def get_stats(user_id: str) -> Dict[str, Any]:
         with get_db() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM channels")
+            cursor.execute("SELECT COUNT(*) FROM yt_channels")
             total_channels = cursor.fetchone()[0]
-            
-            cursor.execute("SELECT COUNT(*) FROM videos WHERE file_status = 'available'")
+
+            cursor.execute("SELECT COUNT(*) FROM yt_videos")
             total_videos = cursor.fetchone()[0]
-            
+
             cursor.execute("""
-                SELECT COUNT(*) FROM videos v
+                SELECT COUNT(*) FROM yt_videos v
                 LEFT JOIN user_progress p ON p.media_id = v.video_id AND p.user_id = ? AND p.media_type = 'youtube'
-                WHERE COALESCE(p.watched, 0) = 0 AND v.file_status = 'available'
+                WHERE COALESCE(p.watched, 0) = 0
             """, (user_id,))
             unwatched_videos = cursor.fetchone()[0]
 
             # upload_date is date-only, so "last 24h" means today or yesterday (UTC, as SQLite's date('now')).
-            cursor.execute("""
-                SELECT COUNT(*) FROM videos v
-                LEFT JOIN user_progress p ON p.media_id = v.video_id AND p.user_id = ? AND p.media_type = 'youtube'
-                WHERE COALESCE(p.watched, 0) = 0 AND v.file_status = 'available'
+            cursor.execute(f"""
+                SELECT COUNT(*) FROM yt_videos v
+                {YOUTUBE_PROGRESS_JOIN}
+                {CHANNEL_FILTER_JOIN}
+                WHERE COALESCE(p.watched, 0) = 0
                   AND v.upload_date >= date('now', '-1 day')
-                  AND v.channel_id IN (SELECT channel_id FROM user_subscriptions WHERE user_id = ?)
-            """, (user_id, user_id))
+                  AND {CHANNEL_FILTER_PASSES}
+                  AND (v.channel_id IN (
+                          SELECT source_id FROM user_yt_subscriptions WHERE user_id = ? AND kind = 'channel'
+                      )
+                      OR v.video_id IN (
+                          SELECT i.video_id FROM yt_playlist_items i
+                          JOIN user_yt_subscriptions s ON s.source_id = i.playlist_id AND s.kind = 'playlist'
+                          WHERE s.user_id = ?
+                      ))
+            """, (user_id, user_id, user_id, user_id))
             unwatched_recent_videos = cursor.fetchone()[0]
             
             cursor.execute("""
-                SELECT COUNT(*) FROM videos v
+                SELECT COUNT(*) FROM yt_videos v
                 INNER JOIN user_progress p ON p.media_id = v.video_id AND p.user_id = ? AND p.media_type = 'youtube'
-                WHERE p.watched = 1 AND v.file_status = 'available'
+                WHERE p.watched = 1
             """, (user_id,))
             watched_videos = cursor.fetchone()[0]
 

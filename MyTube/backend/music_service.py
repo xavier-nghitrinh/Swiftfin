@@ -4,20 +4,32 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
 from backend.database import get_db, now_iso
-from backend.jellyfin_client import jellyfin
 
 logger = logging.getLogger("mytube.music")
 
 FORGOTTEN_AFTER_DAYS = 90
 FORGOTTEN_MIN_PLAYS = 3
 
+# Music is only sourced from the user's subscribed YouTube playlists (filled by youtube_metadata_extractor).
+# One row per video; takes one user_id parameter.
+_LIBRARY_SOURCE = """
+    SELECT v.video_id AS track_id, v.title, v.channel_name AS artist, MIN(p.title) AS source_group,
+        v.thumbnail_url AS image_url, v.duration,
+        CAST(NULLIF(SUBSTR(v.upload_date, 1, 4), '') AS INTEGER) AS release_year
+    FROM yt_videos v
+    JOIN yt_playlist_items i ON i.video_id = v.video_id
+    JOIN yt_playlists p ON p.playlist_id = i.playlist_id
+    JOIN user_yt_subscriptions s ON s.source_id = p.playlist_id AND s.kind = 'playlist' AND s.user_id = ?
+    GROUP BY v.video_id
+"""
 _TRACK_COLUMNS = """
-    t.track_id, t.title, t.artist, t.source_group, t.image_item_id, t.duration, t.release_year,
+    t.track_id, t.title, t.artist, t.source_group, t.image_url, t.duration, t.release_year,
     COALESCE(u.favorite, 0) AS favorite, COALESCE(u.play_count, 0) AS play_count,
     u.last_played_at, u.favorited_at
 """
-_TRACK_FROM = """
-    FROM music_tracks t
+# Takes two parameters: user_id for the library source, then user_id for user_music.
+_TRACK_FROM = f"""
+    FROM ({_LIBRARY_SOURCE}) t
     LEFT JOIN user_music u ON u.track_id = t.track_id AND u.user_id = ?
 """
 
@@ -36,18 +48,16 @@ class MusicService:
     @staticmethod
     def _track_dict(row) -> Dict[str, Any]:
         d = dict(row)
-        image_item_id = d.pop("image_item_id") or d["track_id"]
         d["favorite"] = bool(d["favorite"])
         d["play_count"] = int(d["play_count"] or 0)
-        d["image_url"] = jellyfin.get_image_url(image_item_id, "Primary", 300, 80)
-        d["stream_url"] = jellyfin.get_proxy_url(d["track_id"], "audio", {"static": "true"})
+        d["stream_url"] = f"/api/yt/hls/{d['track_id']}/audio.m3u8"
         return d
 
     @classmethod
     def _query_tracks(cls, cursor, user_id: str, where_sql: str = "", params: tuple = (), order_sql: str = "t.artist, t.title") -> List[Dict[str, Any]]:
         cursor.execute(
             f"SELECT {_TRACK_COLUMNS} {_TRACK_FROM} {where_sql} ORDER BY {order_sql}",
-            (user_id, *params),
+            (user_id, user_id, *params),
         )
         return [cls._track_dict(r) for r in cursor.fetchall()]
 
@@ -68,26 +78,34 @@ class MusicService:
         cursor.execute("""
             SELECT p.playlist_id, p.name, p.created_at, p.updated_at, COUNT(i.item_id) AS track_count,
                 (
-                    SELECT COALESCE(t.image_item_id, t.track_id)
+                    SELECT v.thumbnail_url
                     FROM music_playlist_items fi
-                    JOIN music_tracks t ON t.track_id = fi.track_id
+                    JOIN yt_videos v ON v.video_id = fi.track_id
                     WHERE fi.playlist_id = p.playlist_id
                     ORDER BY fi.item_id
                     LIMIT 1
-                ) AS image_item_id
+                ) AS image_url
             FROM music_playlists p
             LEFT JOIN music_playlist_items i ON i.playlist_id = p.playlist_id
             WHERE p.user_id = ?
             GROUP BY p.playlist_id
             ORDER BY p.updated_at DESC
         """, (user_id,))
-        playlists = []
-        for r in cursor.fetchall():
-            d = dict(r)
-            image_item_id = d.pop("image_item_id")
-            d["image_url"] = jellyfin.get_image_url(image_item_id, "Primary", 300, 80) if image_item_id else None
-            playlists.append(d)
-        return playlists
+        return [dict(r) for r in cursor.fetchall()]
+
+    @classmethod
+    def _collections(cls, cursor, user_id: str) -> List[Dict[str, Any]]:
+        """Each subscribed YouTube playlist is a collection."""
+        cursor.execute("""
+            SELECT p.title AS name, COUNT(i.video_id) AS track_count, p.thumbnail_url AS image_url
+            FROM user_yt_subscriptions s
+            JOIN yt_playlists p ON p.playlist_id = s.source_id
+            LEFT JOIN yt_playlist_items i ON i.playlist_id = p.playlist_id
+            WHERE s.user_id = ? AND s.kind = 'playlist'
+            GROUP BY p.playlist_id
+            ORDER BY p.title COLLATE NOCASE
+        """, (user_id,))
+        return [dict(r) for r in cursor.fetchall()]
 
     @classmethod
     def get_home(cls, user_id: str) -> Dict[str, Any]:
@@ -96,6 +114,7 @@ class MusicService:
             cursor = conn.cursor()
             tracks = cls._query_tracks(cursor, user_id)
             playlists = cls._list_playlists(cursor, user_id)
+            collections = cls._collections(cursor, user_id)
 
         favorites = sorted(
             (t for t in tracks if t["favorite"]),
@@ -117,7 +136,6 @@ class MusicService:
         random.shuffle(forgotten)
 
         artists = cls._group_tracks(tracks, "artist")
-        collections = cls._group_tracks(tracks, "source_group")
 
         return {
             "random_tracks": random.sample(tracks, min(20, len(tracks))),
@@ -158,15 +176,19 @@ class MusicService:
 
     @classmethod
     def get_collections(cls, user_id: str) -> List[Dict[str, Any]]:
-        """Collections are the source playlist folders that Jellyfin records as album artist."""
         with get_db() as conn:
-            tracks = cls._query_tracks(conn.cursor(), user_id)
-        return cls._group_tracks(tracks, "source_group")
+            return cls._collections(conn.cursor(), user_id)
 
     @classmethod
     def get_collection_tracks(cls, user_id: str, collection: str) -> List[Dict[str, Any]]:
         with get_db() as conn:
-            return cls._query_tracks(conn.cursor(), user_id, "WHERE t.source_group = ?", (collection,), "t.artist, t.title")
+            return cls._query_tracks(
+                conn.cursor(),
+                user_id,
+                "WHERE t.track_id IN (SELECT i.video_id FROM yt_playlist_items i JOIN yt_playlists p ON p.playlist_id = i.playlist_id WHERE p.title = ?)",
+                (collection,),
+                "t.artist, t.title",
+            )
 
     @classmethod
     def get_favorites(cls, user_id: str) -> List[Dict[str, Any]]:
@@ -176,9 +198,12 @@ class MusicService:
             )
 
     @staticmethod
-    def track_exists(track_id: str) -> bool:
+    def track_exists(user_id: str, track_id: str) -> bool:
         with get_db() as conn:
-            return conn.execute("SELECT 1 FROM music_tracks WHERE track_id = ?", (track_id,)).fetchone() is not None
+            return conn.execute(
+                f"SELECT 1 FROM ({_LIBRARY_SOURCE}) t WHERE t.track_id = ?",
+                (user_id, track_id),
+            ).fetchone() is not None
 
     @staticmethod
     def set_favorite(user_id: str, track_id: str, favorite: bool) -> None:
@@ -245,11 +270,11 @@ class MusicService:
             cursor.execute(f"""
                 SELECT i.item_id, {_TRACK_COLUMNS}
                 FROM music_playlist_items i
-                JOIN music_tracks t ON t.track_id = i.track_id
+                JOIN ({_LIBRARY_SOURCE}) t ON t.track_id = i.track_id
                 LEFT JOIN user_music u ON u.track_id = t.track_id AND u.user_id = ?
                 WHERE i.playlist_id = ?
                 ORDER BY i.item_id
-            """, (user_id, playlist_id))
+            """, (user_id, user_id, playlist_id))
             playlist["tracks"] = [cls._track_dict(r) for r in cursor.fetchall()]
             playlist["track_count"] = len(playlist["tracks"])
             return playlist
@@ -284,7 +309,7 @@ class MusicService:
             cursor = conn.cursor()
             if not cls._owns_playlist(cursor, user_id, playlist_id):
                 return False
-            cursor.execute("SELECT 1 FROM music_tracks WHERE track_id = ?", (track_id,))
+            cursor.execute(f"SELECT 1 FROM ({_LIBRARY_SOURCE}) t WHERE t.track_id = ?", (user_id, track_id))
             if not cursor.fetchone():
                 return False
             now = now_iso()

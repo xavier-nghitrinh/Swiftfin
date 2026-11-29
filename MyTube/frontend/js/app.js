@@ -4,27 +4,18 @@
  * local cached thumbnails, and mobile swipe navigation.
  */
 
-// Must match channel_name_key in backend/feed_service.py.
-function channelNameKey(name) {
-  const stripped = (name || '').normalize('NFKD').replace(/\p{M}/gu, '');
-  return stripped.replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
-}
-
 const App = {
   currentRoute: 'home',
   previousRouteHash: '#home',
   routeHistory: [],
-  currentChannelId: null,
-  scraperChannels: [],
-  unconfiguredChannels: [], // MyTube channels with no channels.json entry; shown so their config can be added
-  mytubeChannelsByName: new Map(), // MyTube channels keyed by channelNameKey, to match channels.json entries
-  musicCollectionsByName: new Map(), // Music library collections keyed by channelNameKey; audio-mode entries land here
-  scraperEditingName: null, // Original name of the channel being edited; null when adding
   currentWatchData: null,
   upNextSource: 'feed', // 'feed' or 'channel'
-  channelSubscriptionFilter: 'all', // 'all', 'subscribed', 'unsubscribed'
-  youtubeUnwatchedOnly: true, // Shared Unwatched / All Videos toggle for Subscriptions, Channel, Gone soon and Movies
+  youtubeUnwatchedOnly: true, // Shared Unwatched / All Videos toggle for YouTube, Channel and Movies
   searchQuery: '',
+  ytTab: 'videos', // search, channel and playlist tabs: 'videos', 'channels', 'playlists'
+  currentYtRef: null,
+  ytCurrentEntity: null, // { kind: 'channel' | 'playlist', id, meta } shown in the header action button
+  ytSubscriptionKeys: new Set(), // 'channel:<id>' and 'playlist:<id>'
   musicRenderToken: 0, // Guards against stale async music renders
   musicSearchToken: 0,
 
@@ -51,18 +42,7 @@ const App = {
   musicContent: null,
   headerBackBtn: null,
   videoGrid: null,
-  continueWatchingShelf: null,
-  continueWatchingTrack: null,
   viewTitle: null,
-  channelHeaderAvatar: null,
-  scraperPanel: null,
-  scraperAddBtn: null,
-  scraperForm: null,
-  scraperSaveBtn: null,
-  scraperStatus: null,
-  scraperFormError: null,
-  scraperList: null,
-  scraperDeleteBtn: null,
   filterChips: null,
   loadingSpinner: null,
   emptyState: null,
@@ -92,22 +72,12 @@ const App = {
     this.musicContent = document.getElementById('music-content');
     this.headerBackBtn = document.getElementById('header-back-btn');
     this.videoGrid = document.getElementById('video-grid');
-    this.continueWatchingShelf = document.getElementById('feed-continue-watching');
-    this.continueWatchingTrack = document.getElementById('feed-continue-watching-track');
     this.viewTitle = document.getElementById('view-title');
-    this.channelHeaderAvatar = document.getElementById('channel-header-avatar');
-    this.scraperPanel = document.getElementById('scraper-panel');
-    this.scraperAddBtn = document.getElementById('scraper-add-btn');
-    this.scraperForm = document.getElementById('scraper-form');
-    this.scraperSaveBtn = document.getElementById('scraper-save-btn');
-    this.scraperStatus = document.getElementById('scraper-status');
-    this.scraperFormError = document.getElementById('scraper-form-error');
-    this.scraperList = document.getElementById('scraper-list');
-    this.scraperDeleteBtn = document.getElementById('scraper-delete-btn');
-    this.scraperAddBtn.addEventListener('click', () => this.openScraperForm());
-    this.scraperDeleteBtn.addEventListener('click', () => this.removeScraperChannel(this.scraperEditingName));
-    document.getElementById('scraper-cancel-btn').addEventListener('click', () => this.closeScraperForm());
-    this.scraperForm.addEventListener('submit', (event) => this.saveScraperChannel(event));
+    this.ytActionBtn = document.getElementById('yt-action-btn');
+    this.ytContinueShelf = document.getElementById('yt-continue-shelf');
+    this.ytContinueTrack = document.getElementById('yt-continue-track');
+    this.ytFilterPanel = document.getElementById('yt-filter-panel');
+    this.ytFilterForm = document.getElementById('yt-filter-form');
     this.filterChips = document.getElementById('filter-chips');
     this.loadingSpinner = document.getElementById('loading-spinner');
     this.emptyState = document.getElementById('empty-state');
@@ -197,7 +167,7 @@ const App = {
         const res = await api.triggerScan();
         await this.updateStats();
         this.handleRoute(true);
-        this.showToast(`Synced ${res.synced_videos} videos (${res.cached_thumbnails || 0} new thumbs)`);
+        this.showToast(`Synced ${res.synced_movies || 0} movies, ${res.synced_shows || 0} shows, ${res.synced_episodes || 0} episodes`);
       } catch (err) {
         console.error('Sync failed:', err);
         this.showToast('Library sync failed');
@@ -225,8 +195,6 @@ const App = {
         this.showToast('Marked as watched');
         if (this.currentRoute === 'home' && this.youtubeUnwatchedOnly && cardEl) {
           document.getElementById(`video-card-${video.video_id}`)?.remove();
-          document.getElementById(`continue-video-card-${video.video_id}`)?.remove();
-          this.renderContinueWatchingShelf();
         } else {
           this.handleRoute(true);
         }
@@ -256,6 +224,15 @@ const App = {
     }, { passive: true });
 
     // Watch View buttons
+    this.ytActionBtn.addEventListener('click', () => this.toggleYtSubscription());
+    this.ytFilterForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      this.submitYtChannelFilter();
+    });
+    document.getElementById('yt-filter-clear').addEventListener('click', () => {
+      this.ytFilterForm.reset();
+      this.submitYtChannelFilter();
+    });
     document.getElementById('watch-channel-link').addEventListener('click', () => {
       if (!this.currentWatchData) return;
       if (this.currentWatchData.media_type === 'movie') {
@@ -263,7 +240,7 @@ const App = {
       } else if (this.currentWatchData.media_type === 'episode') {
         window.location.hash = `#show/${encodeURIComponent(this.currentWatchData.channel_id)}`;
       } else if (this.currentWatchData.channel_id) {
-        window.location.hash = `#channel/${encodeURIComponent(this.currentWatchData.channel_id)}`;
+        window.location.hash = `#yt-channel/${encodeURIComponent(this.currentWatchData.channel_id)}`;
       }
     });
 
@@ -296,8 +273,7 @@ const App = {
 
     // Infinite scroll listener for Browse View
     window.addEventListener('scroll', () => {
-      if (this.currentRoute !== 'home' && !this.currentRoute.startsWith('#channel/') && this.currentRoute !== '#gone-soon') return;
-      if (this.isLoading || !this.feedHasMore) return;
+      if (!this.isPaginatedRoute() || this.isLoading || !this.feedHasMore) return;
 
       const scrollBottom = window.innerHeight + window.scrollY;
       if (scrollBottom >= document.documentElement.offsetHeight - 400) {
@@ -306,7 +282,6 @@ const App = {
     }, { passive: true });
 
     window.addEventListener('resize', () => {
-      this.syncContinueWatchingCardWidth();
       this.loadMoreIfNeeded();
     });
   },
@@ -654,37 +629,29 @@ const App = {
       return;
     }
 
-    // 6. YouTube Browse Views (Home, Channels, Channel, Search); always reloaded on entry
+    // 6. YouTube Browse Views (Home, Channel, Playlist, Search); always reloaded on entry
     hideAllViews();
     this.browseView.style.display = 'block';
-    this.channelHeaderAvatar.style.display = 'none';
-    this.scraperPanel.style.display = 'none';
+    this.setYtHeaderAction(null);
     window.scrollTo(0, 0);
 
     this.feedOffset = 0;
     this.feedHasMore = true;
-    if (this.continueWatchingShelf) {
-      this.continueWatchingShelf.style.display = 'none';
-    }
 
-    if (hash.startsWith('#channel/')) {
-      this.currentRoute = hash;
-      const parts = hash.split('/');
-      this.currentChannelId = decodeURIComponent(parts[1]);
-      this.setActiveNav('nav-channels');
-      this.renderChannelFeed();
-    } else if (hash === '#channels') {
-      this.currentRoute = 'channels';
-      this.setActiveNav('nav-channels');
-      this.renderChannelsList();
-    } else if (hash === '#gone-soon') {
-      this.currentRoute = hash;
-      this.setActiveNav('nav-gone');
-      this.renderGoneSoon();
+    if (hash.startsWith('#yt-channel/')) {
+      this.currentRoute = 'yt-channel';
+      this.currentYtRef = decodeURIComponent(hash.slice('#yt-channel/'.length));
+      this.ytTab = 'videos';
+      this.renderYtChannel();
+    } else if (hash.startsWith('#yt-playlist/')) {
+      this.currentRoute = 'yt-playlist';
+      this.currentYtRef = decodeURIComponent(hash.slice('#yt-playlist/'.length));
+      this.renderYtPlaylist();
     } else if (hash.startsWith('#search')) {
       this.currentRoute = 'search';
       const urlParams = new URLSearchParams(hash.split('?')[1]);
       this.searchQuery = urlParams.get('q') || '';
+      this.ytTab = 'videos';
       this.renderSearchResults();
     } else {
       this.currentRoute = 'home';
@@ -765,7 +732,7 @@ const App = {
       }
       case 'collection': {
         const { collection, tracks } = await api.getMusicCollection(param);
-        return this.musicTrackView(tracks, { title: collection.name,         subtitle: this.countLabel(tracks.length, 'song'), emptyText: 'No songs found' });
+        return this.musicTrackView(tracks, { title: collection,         subtitle: this.countLabel(tracks.length, 'song'), emptyText: 'No songs found' });
       }
       case 'favorites': {
         const { tracks } = await api.getMusicFavorites();
@@ -1170,16 +1137,48 @@ const App = {
     document.getElementById('watch-video-title').textContent = 'Loading video...';
     document.getElementById('watch-description').textContent = '';
 
+    // The stream resolves in parallel with the header; DB-only details render the header for YouTube videos without waiting on yt-dlp.
+    const playbackPromise = api.getPlayback(videoId, null, Player.defaultQuality());
+    playbackPromise.catch(() => {});
+
+    const details = await api.getVideoDetails(videoId).catch(() => null);
+    if (this.currentWatchVideoId !== videoId) return;
+
+    let meta = details;
+    if (!meta) {
+      try {
+        meta = await playbackPromise;
+      } catch (e) {
+        console.error('Failed to fetch playback metadata:', e);
+        document.getElementById('watch-video-title').textContent = 'Could not load video metadata';
+        return;
+      }
+    }
+    if (!meta) return;
+    this.renderWatchHeader(meta);
+
     let data = null;
     try {
-      data = await api.getPlayback(videoId);
+      data = await playbackPromise;
     } catch (e) {
-      console.error('Failed to fetch playback metadata:', e);
-      document.getElementById('watch-video-title').textContent = 'Could not load video metadata';
+      console.error('Failed to load video stream:', e);
+      this.showToast(e.message || 'Could not load this video');
       return;
     }
+    if (!data || this.currentWatchVideoId !== videoId) return;
+    this.currentWatchData = data;
 
-    if (!data) return;
+    // Start player stream without blocking UI rendering
+    Player.startPlayback(data, () => {
+      if (this.currentWatchData) {
+        this.currentWatchData.watched = true;
+      }
+      this.updateWatchWatchedButton(true);
+      this.updateStats();
+    });
+  },
+
+  renderWatchHeader(data) {
     this.currentWatchData = data;
 
     // Cinema mode for Movies and Shows: only player, no watch next, no recommendations
@@ -1192,7 +1191,7 @@ const App = {
       this.loadUpNextVideos();
     }
 
-    const watchTitle = cleanVideoTitle(data.title);
+    const watchTitle = data.title || '';
     if (data.media_type === 'movie') {
       document.getElementById('watch-video-title').textContent = watchTitle;
       document.getElementById('watch-channel-name').textContent = `Movie (${data.upload_date || 'Film'})`;
@@ -1204,9 +1203,8 @@ const App = {
     } else {
       document.getElementById('watch-video-title').textContent = watchTitle;
       document.getElementById('watch-channel-name').textContent = data.channel_name;
-      document.getElementById('watch-upload-date').textContent = data.upload_date
-        ? `Uploaded ${this.formatUploadDate(data.upload_date)}`
-        : '';
+      const uploadText = data.upload_date ? `Uploaded ${this.formatUploadDate(data.upload_date)}` : '';
+      document.getElementById('watch-upload-date').textContent = [uploadText, this.formatViewCount(data.view_count)].filter(Boolean).join(' • ');
     }
 
     const avatarBox = document.getElementById('watch-channel-avatar');
@@ -1219,15 +1217,6 @@ const App = {
     if (this.upNextSource === 'channel' && data.media_type !== 'movie' && data.media_type !== 'episode') {
       this.loadUpNextVideos();
     }
-
-    // Start player stream without blocking UI rendering
-    Player.startPlayback(data, () => {
-      if (this.currentWatchData) {
-        this.currentWatchData.watched = true;
-      }
-      this.updateWatchWatchedButton(true);
-      this.updateStats();
-    });
   },
 
   // Shows a short preview ending in "…" with a "more" toggle; the full text is never clipped in a scroll box
@@ -1449,8 +1438,8 @@ const App = {
     try {
       let items = [];
       if (this.upNextSource === 'channel' && this.currentWatchData?.channel_id) {
-        const res = await api.getChannelVideos(this.currentWatchData.channel_id, 'all', 25, 0);
-        items = res.items || [];
+        const res = await api.getYtChannel(this.currentWatchData.channel_id, { limit: 25 });
+        items = (res.videos || []).map((video) => this.toYtCard(video));
       } else {
         const res = await api.getHomeFeed(25, 0, true);
         items = res.items || [];
@@ -1476,8 +1465,9 @@ const App = {
 
     const thumbUrl = video.thumbnail_url || `/thumbnails/videos/${video.video_id}.jpg`;
     const durStr = Player.formatTime(video.duration);
-    const title = cleanVideoTitle(video.title);
-    const uploadTimeAgo = this.formatUploadDate(video.upload_date);
+    const title = video.title || '';
+    const uploadTimeAgo = video.age_text || this.formatUploadDate(video.upload_date);
+    const viewsText = this.formatViewCount(video.views ?? video.view_count);
 
     let progressPercent = 0;
     if (video.duration > 0 && video.playback_position > 0 && !video.watched) {
@@ -1494,7 +1484,7 @@ const App = {
       <div class="video-info">
         <h4 class="video-title">${this.escapeHtml(title)}</h4>
         <div class="video-subtext">${this.escapeHtml(video.channel_name)}</div>
-        <div class="video-subtext">${uploadTimeAgo}</div>
+        <div class="video-subtext">${[viewsText, uploadTimeAgo].filter(Boolean).join(' • ')}</div>
       </div>
       <button class="btn-icon card-action-btn" title="More options">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/></svg>
@@ -1521,10 +1511,11 @@ const App = {
   async renderHomeFeed(append = false) {
     let shouldCheckAutoLoad = false;
     if (!append) {
-      this.viewTitle.textContent = 'Subscription Feed';
+      this.viewTitle.textContent = 'YouTube';
       this.videoGrid.style.display = 'grid';
       this.videoGrid.innerHTML = '';
-      this.renderContinueWatchingShelf();
+      this.ytFilterPanel.style.display = 'none';
+      this.renderYtContinueShelf();
       this.renderUnwatchedToggle();
     }
 
@@ -1534,7 +1525,7 @@ const App = {
       this.feedHasMore = data.has_more;
 
       if (!append && data.items.length === 0) {
-        this.showEmpty(true, 'No new unwatched videos! Or you didn\'t subscribe to any channels.', 'Switch to "All Videos", subscribe some channels or sync for new uploads.');
+        this.showEmpty(true, 'No new unwatched videos! Or you didn\'t subscribe to any channels.', 'Search YouTube above and subscribe to channels, or wait for the metadata extractor to refresh.');
       } else {
         this.showEmpty(false);
         const batch = this.shuffleItems(data.items);
@@ -1553,6 +1544,58 @@ const App = {
     }
   },
 
+  async renderYtContinueShelf() {
+    this.ytContinueShelf.style.display = 'none';
+    this.ytContinueTrack.innerHTML = '';
+    try {
+      const data = await api.getContinueWatching(10);
+      if (this.currentRoute !== 'home' || data.items.length === 0) return;
+      data.items.forEach((video) => this.ytContinueTrack.appendChild(this.createVideoCard(video)));
+      this.ytContinueShelf.style.display = '';
+    } catch (err) {
+      console.warn('Failed to load Continue Watching:', err);
+    }
+  },
+
+  async renderYtChannelFilter(channelId) {
+    this.ytFilterPanel.dataset.channelId = channelId;
+    this.ytFilterPanel.style.display = '';
+    this.ytFilterForm.reset();
+    try {
+      const filter = await api.getChannelFilter(channelId);
+      if (this.ytFilterPanel.dataset.channelId !== channelId) return;
+      this.ytFilterForm.elements.keyword.value = filter.keyword || '';
+      this.ytFilterForm.elements.min_minutes.value = filter.min_minutes ?? '';
+      this.ytFilterForm.elements.max_minutes.value = filter.max_minutes ?? '';
+      this.ytFilterForm.elements.min_views.value = filter.min_views ?? '';
+    } catch (err) {
+      console.warn('Failed to load channel filter:', err);
+    }
+  },
+
+  readYtChannelFilter() {
+    const { elements } = this.ytFilterForm;
+    const raw = (name) => elements[name].value.trim();
+    const numeric = (name, parse) => (raw(name) === '' ? null : parse(raw(name)));
+    return {
+      keyword: raw('keyword') || null,
+      min_minutes: numeric('min_minutes', Number),
+      max_minutes: numeric('max_minutes', Number),
+      min_views: numeric('min_views', (v) => parseInt(v, 10)),
+    };
+  },
+
+  async submitYtChannelFilter() {
+    const channelId = this.ytFilterPanel.dataset.channelId;
+    if (!channelId) return;
+    try {
+      await api.saveChannelFilter(channelId, this.readYtChannelFilter());
+      this.showToast('Home feed filter saved');
+    } catch (err) {
+      this.showToast(err.message);
+    }
+  },
+
   shuffleItems(items) {
     const shuffled = items.slice();
     for (let index = shuffled.length - 1; index > 0; index -= 1) {
@@ -1562,35 +1605,7 @@ const App = {
     return shuffled;
   },
 
-  async renderContinueWatchingShelf() {
-    if (!this.continueWatchingShelf || !this.continueWatchingTrack) return;
-    let items = [];
-    try {
-      const data = await api.getContinueWatching();
-      items = data.items || [];
-    } catch (err) {
-      console.error('Failed to load continue watching:', err);
-    }
-    if (this.currentRoute !== 'home') return;
-
-    this.continueWatchingTrack.innerHTML = '';
-    this.continueWatchingShelf.style.display = items.length > 0 ? 'block' : 'none';
-    items.forEach((video) => {
-      this.continueWatchingTrack.appendChild(this.createVideoCard(video, 'continue-video-card-'));
-    });
-    this.syncContinueWatchingCardWidth();
-  },
-
-  syncContinueWatchingCardWidth() {
-    const feedCard = this.videoGrid?.querySelector('.video-card');
-    if (!feedCard || !this.continueWatchingTrack) return;
-    const width = feedCard.getBoundingClientRect().width;
-    if (width > 0) {
-      this.continueWatchingTrack.style.setProperty('--feed-video-card-width', `${width}px`);
-    }
-  },
-
-  // Shared Unwatched / All Videos toggle for Subscriptions, Channel, Gone soon and Movies screens
+  // Shared Unwatched / All Videos toggle for YouTube, Channel and Movies screens
   renderUnwatchedToggle(noteHtml = '', container = this.filterChips) {
     container.innerHTML = `
       ${noteHtml}
@@ -1612,439 +1627,256 @@ const App = {
     this.feedOffset = 0;
     if (this.currentRoute === 'home') {
       this.renderHomeFeed();
-    } else if (this.currentRoute.startsWith('#channel/')) {
-      this.renderChannelFeed();
-    } else if (this.currentRoute === '#gone-soon') {
-      this.renderGoneSoon();
     } else if (this.currentRoute === 'movies') {
       this.renderMoviesHome();
     }
   },
 
   // =========================================================
-  // 2. Channels List View
+  // 5. Search Results View
   // =========================================================
-  async renderChannelsList() {
-    this.viewTitle.textContent = 'Channels';
-    this.renderChannelSubscriptionChips();
-    this.videoGrid.style.display = 'none';
-    this.videoGrid.innerHTML = '';
-    this.showEmpty(false);
-    this.scraperPanel.style.display = '';
-    await this.loadChannelsPage();
-  },
-
-  async loadChannelsPage() {
-    this.showLoading(true);
-    this.scraperStatus.textContent = 'Loading channels...';
-    try {
-      const [scraperChannels, mytubeChannels, musicData] = await Promise.all([
-        api.getScraperChannels(),
-        api.getChannels('all'),
-        api.getMusicCollections().catch(() => ({ collections: [] })),
-      ]);
-      this.scraperChannels = scraperChannels;
-      this.mytubeChannelsByName = new Map(
-        mytubeChannels.map((ch) => [channelNameKey(ch.name), ch])
-      );
-      this.musicCollectionsByName = new Map(
-        (musicData.collections || []).map((collection) => [channelNameKey(collection.name), collection])
-      );
-      const configNames = new Set(scraperChannels.map((ch) => channelNameKey(ch.name)));
-      this.unconfiguredChannels = [...this.mytubeChannelsByName.entries()]
-        .filter(([key]) => !configNames.has(key))
-        .map(([, ch]) => ch);
-      const count = scraperChannels.length;
-      const extra = this.unconfiguredChannels.length;
-      let status = `${count} ${count === 1 ? 'channel' : 'channels'} in the scraper config.`;
-      if (extra) status += ` ${extra} downloaded ${extra === 1 ? 'channel is' : 'channels are'} not in the config yet.`;
-      this.scraperStatus.textContent = `${status} Changes apply on the scraper's next run.`;
-    } catch (err) {
-      this.scraperChannels = [];
-      this.unconfiguredChannels = [];
-      this.scraperStatus.textContent = err.message || 'Failed to load channels';
-    } finally {
-      this.showLoading(false);
-    }
-    this.renderChannelRows();
-  },
-
-  renderChannelRows() {
-    const filter = this.channelSubscriptionFilter;
-    const configRows = this.scraperChannels.map((channel) => {
-      const key = channelNameKey(channel.name);
-      return {
-        channel,
-        match: this.mytubeChannelsByName.get(key) || null,
-        collection: this.musicCollectionsByName.get(key) || null,
-      };
+  // =========================================================
+  // YouTube Browse: Search, Channel, Playlist
+  // =========================================================
+  async renderSearchResults(append = false) {
+    this.viewTitle.textContent = `Search: "${this.searchQuery}"`;
+    this.renderYtTabChips([['videos', 'Videos'], ['channels', 'Channels'], ['playlists', 'Playlists']], () => {
+      this.feedOffset = 0;
+      this.feedHasMore = true;
+      this.renderSearchResults();
     });
-    const downloadedRows = this.unconfiguredChannels.map((match) => ({
-      channel: {
-        name: match.name,
-        url: /^UC[\w-]{22}$/.test(match.channel_id) ? `https://www.youtube.com/channel/${match.channel_id}` : '',
-        unconfigured: true,
-      },
-      match,
-    }));
-    const allRows = [...configRows, ...downloadedRows];
-    const rows = allRows.filter(({ match }) => {
-      const subscribed = Boolean(match && match.subscribed);
-      if (filter === 'subscribed') return subscribed;
-      if (filter === 'unsubscribed') return !subscribed;
-      return true;
-    });
-
-    this.scraperList.innerHTML = '';
-    if (rows.length === 0) {
-      if (allRows.length === 0) {
-        this.showEmpty(true, 'No channels yet', 'Add a channel to have the scraper download it.');
-      } else {
-        const emptyMessages = {
-          subscribed: ['No subscribed channels', 'Subscribe to a channel to see its videos in your feed.'],
-          unsubscribed: ['No unsubscribed channels', 'You are subscribed to every channel.'],
-        };
-        const [title, subtitle] = emptyMessages[filter] || ['No channels', ''];
-        this.showEmpty(true, title, subtitle);
-      }
+    this.setYtHeaderAction(null);
+    this.prepareYtGrid(append, this.ytTab !== 'videos');
+    if (!this.searchQuery) {
+      this.showEmpty(true, 'Search YouTube', 'Type a video, channel or playlist name in the search bar.');
       return;
     }
-    this.showEmpty(false);
-    rows.forEach(({ channel, match, collection }) => {
-      this.scraperList.appendChild(this.createChannelRow(channel, match, collection));
-    });
+
+    let shouldCheckAutoLoad = false;
+    this.showLoading(true);
+    try {
+      if (this.ytTab === 'videos') {
+        const data = await api.searchYtVideos(this.searchQuery, { offset: this.feedOffset, limit: this.feedLimit });
+        this.feedHasMore = data.has_more;
+        if (!append && data.videos.length === 0) {
+          this.showEmpty(true, `No results for "${this.searchQuery}"`);
+        } else {
+          this.showEmpty(false);
+          data.videos.forEach((video) => this.videoGrid.appendChild(this.createVideoCard(this.toYtCard(video))));
+          shouldCheckAutoLoad = data.videos.length > 0;
+        }
+      } else {
+        this.feedHasMore = false;
+        const isChannels = this.ytTab === 'channels';
+        const data = isChannels ? await api.searchYtChannels(this.searchQuery) : await api.searchYtPlaylists(this.searchQuery);
+        const items = isChannels ? data.channels : data.playlists;
+        if (items.length === 0) {
+          this.showEmpty(true, `No ${this.ytTab} for "${this.searchQuery}"`);
+        } else {
+          this.showEmpty(false);
+          items.forEach((item) => this.videoGrid.appendChild(this.createYtEntityCard(item, isChannels ? 'channel' : 'playlist')));
+        }
+      }
+    } catch (err) {
+      console.error(err);
+      this.showEmpty(true, 'YouTube search failed', err.message);
+    } finally {
+      this.showLoading(false);
+      if (shouldCheckAutoLoad) this.loadMoreIfNeeded();
+    }
   },
 
-  renderChannelSubscriptionChips() {
-    const options = [['all', 'All'], ['subscribed', 'Subscribed'], ['unsubscribed', 'Unsubscribed']];
-    this.filterChips.innerHTML = options.map(([value, label]) => `
-      <div class="chip ${this.channelSubscriptionFilter === value ? 'active' : ''}" data-subscription="${value}">${label}</div>
-    `).join('');
+  async renderYtChannel(append = false) {
+    this.renderYtTabChips([['videos', 'Videos'], ['playlists', 'Playlists']], () => {
+      this.feedOffset = 0;
+      this.feedHasMore = true;
+      this.renderYtChannel();
+    });
+    this.prepareYtGrid(append, this.ytTab === 'playlists');
 
+    let shouldCheckAutoLoad = false;
+    this.showLoading(true);
+    try {
+      if (this.ytTab === 'videos') {
+        const data = await api.getYtChannel(this.currentYtRef, { offset: this.feedOffset, limit: this.feedLimit });
+        if (!append) await this.applyYtChannelHeader(data.channel);
+        this.feedHasMore = data.has_more;
+        if (!append && data.videos.length === 0) {
+          this.showEmpty(true, 'No videos found for this channel.');
+        } else {
+          this.showEmpty(false);
+          data.videos.forEach((video) => this.videoGrid.appendChild(this.createVideoCard(this.toYtCard(video))));
+          shouldCheckAutoLoad = data.videos.length > 0;
+        }
+      } else {
+        this.feedHasMore = false;
+        const data = await api.getYtChannelPlaylists(this.currentYtRef);
+        if (!append) await this.applyYtChannelHeader(data.channel);
+        if (data.playlists.length === 0) {
+          this.showEmpty(true, 'No playlists found for this channel.');
+        } else {
+          this.showEmpty(false);
+          data.playlists.forEach((playlist) => this.videoGrid.appendChild(this.createYtEntityCard(playlist, 'playlist')));
+        }
+      }
+    } catch (err) {
+      console.error(err);
+      this.showEmpty(true, 'Could not load this channel', err.message);
+    } finally {
+      this.showLoading(false);
+      if (shouldCheckAutoLoad) this.loadMoreIfNeeded();
+    }
+  },
+
+  async renderYtPlaylist(append = false) {
+    this.filterChips.innerHTML = '';
+    this.prepareYtGrid(append, false);
+
+    let shouldCheckAutoLoad = false;
+    this.showLoading(true);
+    try {
+      const data = await api.getYtPlaylist(this.currentYtRef, { offset: this.feedOffset, limit: this.feedLimit });
+      if (!append) {
+        this.viewTitle.textContent = data.playlist.title || 'Playlist';
+        await this.loadYtSubscriptionKeys();
+        this.setYtHeaderAction({
+          kind: 'playlist',
+          id: data.playlist.id,
+          meta: { title: data.playlist.title, channel_name: data.playlist.channel }
+        });
+      }
+      this.feedHasMore = data.has_more;
+      if (!append && data.videos.length === 0) {
+        this.showEmpty(true, 'This playlist is empty.');
+      } else {
+        this.showEmpty(false);
+        data.videos.forEach((video) => this.videoGrid.appendChild(this.createVideoCard(this.toYtCard(video))));
+        shouldCheckAutoLoad = data.videos.length > 0;
+      }
+    } catch (err) {
+      console.error(err);
+      this.showEmpty(true, 'Could not load this playlist', err.message);
+    } finally {
+      this.showLoading(false);
+      if (shouldCheckAutoLoad) this.loadMoreIfNeeded();
+    }
+  },
+
+  async applyYtChannelHeader(channel) {
+    await this.loadYtSubscriptionKeys();
+    this.viewTitle.textContent = channel.name || 'Channel';
+    this.setYtHeaderAction({ kind: 'channel', id: channel.id, meta: { title: channel.name } });
+    this.renderYtChannelFilter(channel.id);
+  },
+
+  // Search and channel-playlist results reuse the video grid: pagination only resets on a fresh render.
+  prepareYtGrid(append, entityGrid) {
+    this.videoGrid.style.display = 'grid';
+    this.videoGrid.classList.toggle('yt-entity-grid', entityGrid);
+    this.ytContinueShelf.style.display = 'none';
+    this.ytFilterPanel.style.display = 'none';
+    if (!append) {
+      this.videoGrid.innerHTML = '';
+      this.showEmpty(false);
+    }
+  },
+
+  renderYtTabChips(options, onSelect) {
+    this.filterChips.innerHTML = options.map(([value, label]) => `
+      <div class="chip ${this.ytTab === value ? 'active' : ''}" data-yt-tab="${value}">${label}</div>
+    `).join('');
     this.filterChips.querySelectorAll('.chip').forEach((chip) => {
       chip.addEventListener('click', () => {
-        this.channelSubscriptionFilter = chip.dataset.subscription;
-        this.renderChannelSubscriptionChips();
-        this.renderChannelRows();
+        if (this.ytTab === chip.dataset.ytTab) return;
+        this.ytTab = chip.dataset.ytTab;
+        onSelect();
       });
     });
   },
 
-  createChannelRow(channel, match, collection = null) {
-    const subscribed = Boolean(match && match.subscribed);
-    const row = document.createElement('li');
-    row.className = 'scraper-row';
-
-    const identity = document.createElement(match || collection ? 'a' : 'div');
-    identity.className = 'scraper-row-identity';
-    if (match) {
-      identity.href = `#channel/${encodeURIComponent(match.channel_id)}`;
-    } else if (collection) {
-      identity.href = `#music/collection/${encodeURIComponent(collection.name)}`;
-    }
-
-    const avatar = document.createElement('div');
-    avatar.className = 'channel-avatar';
-    const thumbUrl = match ? match.thumbnail_url : (collection ? collection.image_url : null);
-    this.populateAvatarElement(avatar, channel.name, thumbUrl);
-
-    const text = document.createElement('div');
-    text.className = 'scraper-row-text';
-    const name = document.createElement('div');
-    name.className = 'scraper-row-name';
-    name.textContent = channel.name;
-    const meta = document.createElement('div');
-    meta.className = 'scraper-row-meta';
-    meta.textContent = this.channelRowMeta(channel, match, collection);
-    text.append(name, meta);
-    identity.append(avatar, text);
-
-    const actions = document.createElement('div');
-    actions.className = 'scraper-row-actions';
-
-    const bellBtn = document.createElement('button');
-    bellBtn.type = 'button';
-    bellBtn.className = `scraper-icon-btn scraper-bell${subscribed ? ' active' : ''}`;
-    bellBtn.innerHTML = subscribed ? this.icons.bell : this.icons.bellOff;
-    bellBtn.disabled = !match;
-    if (match) {
-      bellBtn.title = subscribed ? 'Unsubscribe' : 'Subscribe';
-    } else {
-      bellBtn.title = collection ? 'Music playlists have no subscriptions' : 'Not downloaded yet';
-    }
-    bellBtn.setAttribute('aria-label', bellBtn.title);
-    bellBtn.addEventListener('click', () => this.toggleChannelSubscription(match, channel.name));
-
-    const editBtn = document.createElement('button');
-    editBtn.type = 'button';
-    editBtn.className = 'scraper-icon-btn';
-    editBtn.innerHTML = this.icons.pencil;
-    editBtn.title = 'Edit scraper settings';
-    editBtn.setAttribute('aria-label', 'Edit scraper settings');
-    editBtn.addEventListener('click', () => this.openScraperForm(channel, { isNew: Boolean(channel.unconfigured) }));
-
-    actions.append(bellBtn, editBtn);
-    row.append(identity, actions);
-    return row;
-  },
-
-  channelRowMeta(channel, match, collection = null) {
-    const parts = [];
-    if (match) {
-      parts.push(`${match.total_videos} ${match.total_videos === 1 ? 'video' : 'videos'}`);
-      parts.push(match.latest_upload_date ? `Last video ${this.formatUploadDate(match.latest_upload_date)}` : 'No uploads yet');
-    } else if (collection) {
-      parts.push(`${collection.track_count} ${collection.track_count === 1 ? 'track' : 'tracks'} in Music library`);
-    } else {
-      parts.push('Not downloaded yet');
-    }
-    if (channel.unconfigured) parts.push('Not in scraper config');
-    if (channel.enabled === false) parts.push('Disabled');
-    return parts.join(' • ');
-  },
-
-  async toggleChannelSubscription(match, name) {
-    if (!match) return;
-    try {
-      const result = await api.setChannelSubscription(match.channel_id, !match.subscribed);
-      match.subscribed = result.subscribed;
-      this.showToast(match.subscribed ? `Subscribed to ${name}` : `Unsubscribed from ${name}`);
-    } catch (err) {
-      console.error('Failed to update subscription:', err);
-      this.showToast('Failed to update subscription');
-    }
-    this.renderChannelRows();
-  },
-
-  // =========================================================
-  // Scraper Channels Panel (Channels page): manages youtube_scrapper channels.json
-  // =========================================================
-  openScraperForm(channel = null, { isNew = false } = {}) {
-    const defaults = {
-      mode: 'video',
-      resolution: 1080,
-      audio_format: 'm4a',
-      voice_language: '',
-      subtitle_language: '',
-      min_views: 0,
-      title_contains: '',
-      min_duration_minutes: 5,
-      date_days: 5,
-      enabled: true,
+  // Maps a YouTube search/channel/playlist video onto the shape createVideoCard expects.
+  toYtCard(video) {
+    return {
+      ...video,
+      video_id: video.id,
+      channel_name: video.channel,
+      thumbnail_url: video.thumbnail,
+      media_type: 'youtube'
     };
-    const values = { ...defaults, ...(channel || {}) };
-    this.scraperForm.reset();
-    for (const [key, value] of Object.entries(values)) {
-      const field = this.scraperForm.elements.namedItem(key);
-      if (!field) continue;
-      if (field.type === 'checkbox') {
-        field.checked = Boolean(value);
+  },
+
+  createYtEntityCard(item, kind) {
+    const isChannel = kind === 'channel';
+    const name = item.name || item.title || 'Untitled';
+    const subtitle = isChannel ? 'Channel' : [item.channel, item.video_count ? `${item.video_count} videos` : ''].filter(Boolean).join(' • ');
+    const card = document.createElement('div');
+    card.className = 'yt-entity-card';
+    card.innerHTML = `
+      <div class="yt-entity-thumb ${isChannel ? 'round' : ''}"></div>
+      <div class="yt-entity-info">
+        <h3 class="video-title">${this.escapeHtml(name)}</h3>
+        <div class="video-subtext">${this.escapeHtml(subtitle)}</div>
+      </div>
+    `;
+    this.populateAvatarElement(card.querySelector('.yt-entity-thumb'), name, item.thumbnail);
+    card.addEventListener('click', () => {
+      const route = isChannel ? 'yt-channel' : 'yt-playlist';
+      window.location.hash = `#${route}/${encodeURIComponent(item.id)}`;
+    });
+    return card;
+  },
+
+  async loadYtSubscriptionKeys() {
+    try {
+      const rows = await api.getYtSubscriptions();
+      this.ytSubscriptionKeys = new Set(rows.map((row) => `${row.kind}:${row.source_id}`));
+    } catch (err) {
+      console.warn('Failed to load YouTube subscriptions:', err);
+    }
+  },
+
+  isYtSubscribed(kind, id) {
+    return this.ytSubscriptionKeys.has(`${kind}:${id}`);
+  },
+
+  setYtHeaderAction(entity) {
+    this.ytCurrentEntity = entity;
+    this.ytActionBtn.style.display = entity ? '' : 'none';
+    if (!entity) return;
+    const subscribed = this.isYtSubscribed(entity.kind, entity.id);
+    const labels = entity.kind === 'channel' ? ['Subscribe', 'Subscribed'] : ['Add to Music', 'In Music'];
+    this.ytActionBtn.textContent = subscribed ? labels[1] : labels[0];
+    this.ytActionBtn.classList.toggle('active', subscribed);
+  },
+
+  async toggleYtSubscription() {
+    const entity = this.ytCurrentEntity;
+    if (!entity) return;
+    const subscribed = this.isYtSubscribed(entity.kind, entity.id);
+    const key = `${entity.kind}:${entity.id}`;
+    this.ytActionBtn.disabled = true;
+    try {
+      if (subscribed) {
+        await api.unsubscribeYt(entity.kind, entity.id);
+        this.ytSubscriptionKeys.delete(key);
+        this.showToast(entity.kind === 'channel' ? 'Unsubscribed' : 'Removed from Music');
       } else {
-        if (field.tagName === 'SELECT') this.ensureSelectOption(field, String(value));
-        field.value = String(value);
+        await api.subscribeYt(entity.kind, entity.id, entity.meta);
+        this.ytSubscriptionKeys.add(key);
+        this.showToast(entity.kind === 'channel' ? 'Subscribed' : 'Added to Music');
       }
-    }
-    const editing = Boolean(channel) && !isNew;
-    this.scraperEditingName = editing ? channel.name : null;
-    this.scraperSaveBtn.textContent = editing ? 'Save channel' : 'Add channel';
-    this.scraperDeleteBtn.style.display = editing ? '' : 'none';
-    this.scraperFormError.textContent = '';
-    this.scraperForm.style.display = '';
-    this.scraperForm.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    this.scraperForm.elements.namedItem('name').focus();
-  },
-
-  // Keeps a channels.json value that is not one of the preset options, so it is not lost on save
-  ensureSelectOption(select, value) {
-    select.querySelectorAll('option[data-custom]').forEach((option) => option.remove());
-    if (![...select.options].some((option) => option.value === value)) {
-      const option = new Option(value, value);
-      option.dataset.custom = '';
-      select.add(option);
-    }
-  },
-
-  closeScraperForm() {
-    this.scraperEditingName = null;
-    this.scraperForm.reset();
-    this.scraperForm.style.display = 'none';
-    this.scraperDeleteBtn.style.display = 'none';
-    this.scraperFormError.textContent = '';
-  },
-
-  async saveScraperChannel(event) {
-    event.preventDefault();
-    const field = (key) => this.scraperForm.elements.namedItem(key);
-    const channel = {
-      name: field('name').value.trim(),
-      url: field('url').value.trim(),
-      mode: field('mode').value,
-      resolution: Number(field('resolution').value),
-      audio_format: field('audio_format').value,
-      voice_language: field('voice_language').value.trim(),
-      subtitle_language: field('subtitle_language').value.trim(),
-      min_views: Number(field('min_views').value),
-      title_contains: field('title_contains').value.trim(),
-      min_duration_minutes: Number(field('min_duration_minutes').value),
-      date_days: Number(field('date_days').value),
-      enabled: field('enabled').checked,
-    };
-    const isEdit = this.scraperEditingName !== null;
-    this.scraperSaveBtn.disabled = true;
-    this.scraperFormError.textContent = '';
-    try {
-      await api.saveScraperChannel(channel, this.scraperEditingName);
-      this.showToast(isEdit ? `Saved ${channel.name}` : `Added ${channel.name}`);
-      this.closeScraperForm();
-      await this.loadChannelsPage();
     } catch (err) {
-      this.scraperFormError.textContent = err.message;
+      this.showToast(err.message);
     } finally {
-      this.scraperSaveBtn.disabled = false;
+      this.ytActionBtn.disabled = false;
+      this.setYtHeaderAction(entity);
     }
   },
 
-  async removeScraperChannel(name) {
-    if (!name) return;
-    const confirmed = confirm(`Remove ${name} from the scraper config? The scraper stops checking it on its next run. Files already downloaded are not deleted.`);
-    if (!confirmed) return;
-    try {
-      await api.deleteScraperChannel(name);
-      if (this.scraperEditingName === name) this.closeScraperForm();
-      this.showToast(`Removed ${name}`);
-      await this.loadChannelsPage();
-    } catch (err) {
-      this.showToast(err.message || 'Failed to remove channel');
-    }
-  },
-
-  formatFileSize(bytes) {
-    const size = Number(bytes) || 0;
-    if (size <= 0) return '0 B';
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const index = Math.min(Math.floor(Math.log(size) / Math.log(1024)), units.length - 1);
-    const value = size / Math.pow(1024, index);
-    return `${index === 0 ? value : value.toFixed(1)} ${units[index]}`;
-  },
-
-  // =========================================================
-  // 3. Channel Feed View
-  // =========================================================
-  async renderChannelFeed(append = false) {
-    let shouldCheckAutoLoad = false;
-    if (!append) {
-      this.videoGrid.style.display = 'grid';
-      this.videoGrid.innerHTML = '';
-      this.renderUnwatchedToggle();
-    }
-
-    this.showLoading(true);
-    try {
-      if (!append) {
-        const detail = await api.getChannelDetail(this.currentChannelId);
-        if (detail) {
-          this.viewTitle.textContent = `${detail.name} (${detail.total_videos})`;
-          if (detail.thumbnail_url) {
-            this.channelHeaderAvatar.src = detail.thumbnail_url;
-            this.channelHeaderAvatar.style.display = 'block';
-            this.channelHeaderAvatar.onerror = () => {
-              this.channelHeaderAvatar.style.display = 'none';
-            };
-          }
-        } else {
-          this.viewTitle.textContent = 'Channel Videos';
-        }
-      }
-
-      const data = await api.getChannelVideos(
-        this.currentChannelId,
-        this.youtubeUnwatchedOnly ? 'unwatched' : 'all',
-        this.feedLimit,
-        this.feedOffset
-      );
-      this.feedHasMore = data.has_more;
-
-      if (!append && data.items.length === 0) {
-        this.showEmpty(true, 'No videos found for this filter.');
-      } else {
-        this.showEmpty(false);
-        data.items.forEach((video) => {
-          this.videoGrid.appendChild(this.createVideoCard(video));
-        });
-        shouldCheckAutoLoad = data.items.length > 0;
-      }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      this.showLoading(false);
-      if (shouldCheckAutoLoad) {
-        this.loadMoreIfNeeded();
-      }
-    }
-  },
-
-  // =========================================================
-  // 3b. Gone Soon View (oldest subscribed videos, next to be cleaned up)
-  // =========================================================
-  async renderGoneSoon(append = false) {
-    let shouldCheckAutoLoad = false;
-    if (!append) {
-      this.viewTitle.textContent = 'Gone soon';
-      this.renderUnwatchedToggle('<div class="gone-soon-note">Oldest subscribed videos. They are deleted automatically when storage is full.</div>');
-      this.videoGrid.style.display = 'grid';
-      this.videoGrid.innerHTML = '';
-      this.showEmpty(false);
-    }
-
-    this.showLoading(true);
-    try {
-      const data = await api.getGoneSoon(this.feedLimit, this.feedOffset, this.youtubeUnwatchedOnly);
-      this.feedHasMore = data.has_more;
-
-      if (!append && data.items.length === 0) {
-        this.showEmpty(true, 'Nothing is waiting to be cleaned up.');
-      } else {
-        this.showEmpty(false);
-        data.items.forEach((video) => {
-          this.videoGrid.appendChild(this.createVideoCard(video));
-        });
-        shouldCheckAutoLoad = data.items.length > 0;
-      }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      this.showLoading(false);
-      if (shouldCheckAutoLoad) {
-        this.loadMoreIfNeeded();
-      }
-    }
-  },
-
-  // =========================================================
-  // 5. Search Results View
-  // =========================================================
-  async renderSearchResults() {
-    this.viewTitle.textContent = `Search: "${this.searchQuery}"`;
-    this.filterChips.innerHTML = '';
-    this.videoGrid.style.display = 'grid';
-    this.videoGrid.innerHTML = '';
-    this.showEmpty(false);
-    this.showLoading(true);
-
-    try {
-      const results = await api.search(this.searchQuery);
-      if (results.length === 0) {
-        this.showEmpty(true, `No results for "${this.searchQuery}"`);
-      } else {
-        results.forEach((video) => {
-          this.videoGrid.appendChild(this.createVideoCard(video));
-        });
-      }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      this.showLoading(false);
-    }
+  isPaginatedRoute() {
+    if (this.currentRoute === 'home') return true;
+    if (this.currentRoute === 'search' || this.currentRoute === 'yt-channel') return this.ytTab === 'videos';
+    return this.currentRoute === 'yt-playlist';
   },
 
   loadMore() {
@@ -2052,16 +1884,17 @@ const App = {
     this.feedOffset += this.feedLimit;
     if (this.currentRoute === 'home') {
       this.renderHomeFeed(true);
-    } else if (this.currentRoute.startsWith('#channel/')) {
-      this.renderChannelFeed(true);
-    } else if (this.currentRoute === '#gone-soon') {
-      this.renderGoneSoon(true);
+    } else if (this.currentRoute === 'search') {
+      this.renderSearchResults(true);
+    } else if (this.currentRoute === 'yt-channel') {
+      this.renderYtChannel(true);
+    } else if (this.currentRoute === 'yt-playlist') {
+      this.renderYtPlaylist(true);
     }
   },
 
   loadMoreIfNeeded() {
-    const isPaginatedBrowse = this.currentRoute === 'home' || this.currentRoute.startsWith('#channel/') || this.currentRoute === '#gone-soon';
-    if (!isPaginatedBrowse || this.isLoading || !this.feedHasMore) return;
+    if (!this.isPaginatedRoute() || this.isLoading || !this.feedHasMore) return;
     if (!this.videoGrid.querySelector('.video-card')) return;
     if (document.documentElement.scrollHeight <= window.innerHeight) {
       this.loadMore();
@@ -2095,7 +1928,8 @@ const App = {
     card.id = `${idPrefix}${video.video_id}`;
 
     const thumbUrl = video.thumbnail_url || `/thumbnails/videos/${video.video_id}.jpg`;
-    const channelThumbUrl = video.channel_thumbnail_url || `/thumbnails/channels/${video.channel_id}.jpg`;
+    const channelThumbUrl = video.channel_thumbnail_url
+      || (video.media_type === 'youtube' ? null : `/thumbnails/channels/${video.channel_id}.jpg`);
     const durStr = Player.formatTime(video.duration);
 
     let progressPercent = 0;
@@ -2103,8 +1937,9 @@ const App = {
       progressPercent = Math.min(100, (video.playback_position / video.duration) * 100);
     }
 
-    const title = cleanVideoTitle(video.title);
-    const uploadTimeAgo = this.formatUploadDate(video.upload_date);
+    const title = video.title || '';
+    const uploadTimeAgo = video.age_text || this.formatUploadDate(video.upload_date);
+    const viewsText = this.formatViewCount(video.views ?? video.view_count);
 
     card.innerHTML = `
       <div class="thumbnail-box">
@@ -2118,7 +1953,7 @@ const App = {
         <div class="video-info">
           <h3 class="video-title">${this.escapeHtml(title)}</h3>
           <div class="video-subtext">
-            <span class="channel-link">${this.escapeHtml(video.channel_name)}</span> • ${uploadTimeAgo}
+            <span class="channel-link">${this.escapeHtml(video.channel_name)}</span>${[viewsText, uploadTimeAgo].filter(Boolean).map((part) => ` • ${part}`).join('')}
           </div>
         </div>
         <div class="video-actions">
@@ -2140,7 +1975,7 @@ const App = {
       } else if (video.media_type === 'show') {
         window.location.hash = `#show/${encodeURIComponent(video.video_id)}`;
       } else {
-        window.location.hash = `#channel/${encodeURIComponent(video.channel_id)}`;
+        window.location.hash = `#yt-channel/${encodeURIComponent(video.channel_id)}`;
       }
     });
     card.querySelector('.channel-link').addEventListener('click', (e) => {
@@ -2150,7 +1985,7 @@ const App = {
       } else if (video.media_type === 'show') {
         window.location.hash = `#show/${encodeURIComponent(video.video_id)}`;
       } else {
-        window.location.hash = `#channel/${encodeURIComponent(video.channel_id)}`;
+        window.location.hash = `#yt-channel/${encodeURIComponent(video.channel_id)}`;
       }
     });
 
@@ -2243,6 +2078,12 @@ const App = {
   formatUploadDate(dateStr) {
     if (!dateStr) return '';
     return String(dateStr).slice(0, 10);
+  },
+
+  formatViewCount(count) {
+    const n = Number(count);
+    if (count === null || count === undefined || count === '' || !Number.isFinite(n)) return '';
+    return `${new Intl.NumberFormat('en', { notation: 'compact' }).format(n)} ${n === 1 ? 'view' : 'views'}`;
   },
 
   formatDurationHuman(seconds) {

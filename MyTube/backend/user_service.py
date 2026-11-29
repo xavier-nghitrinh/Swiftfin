@@ -63,7 +63,8 @@ class UserService:
             if not cursor.fetchone():
                 return False
             cursor.execute("DELETE FROM user_progress WHERE user_id = ?", (user_id,))
-            cursor.execute("DELETE FROM user_subscriptions WHERE user_id = ?", (user_id,))
+            cursor.execute("DELETE FROM user_yt_subscriptions WHERE user_id = ?", (user_id,))
+            cursor.execute("DELETE FROM user_yt_channel_filters WHERE user_id = ?", (user_id,))
             cursor.execute("DELETE FROM user_music WHERE user_id = ?", (user_id,))
             cursor.execute(
                 "DELETE FROM music_playlist_items WHERE playlist_id IN (SELECT playlist_id FROM music_playlists WHERE user_id = ?)",
@@ -74,22 +75,6 @@ class UserService:
             cursor.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
             conn.commit()
         return True
-
-    @staticmethod
-    def set_subscription(user_id: str, channel_id: str, subscribed: bool) -> None:
-        with get_db() as conn:
-            cursor = conn.cursor()
-            if subscribed:
-                cursor.execute(
-                    "INSERT OR IGNORE INTO user_subscriptions (user_id, channel_id, created_at) VALUES (?, ?, ?)",
-                    (user_id, channel_id, now_iso()),
-                )
-            else:
-                cursor.execute(
-                    "DELETE FROM user_subscriptions WHERE user_id = ? AND channel_id = ?",
-                    (user_id, channel_id),
-                )
-            conn.commit()
 
     @staticmethod
     def get_progress(cursor, user_id: str, media_id: str) -> Optional[Dict[str, Any]]:

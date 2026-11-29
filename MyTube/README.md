@@ -1,13 +1,14 @@
 # MyTube – Personalized YouTube Subscription & Direct Streamer
 
-MyTube is a lightweight, self-hosted YouTube system that turns downloaded videos into a subscription feed experience streaming directly from your storage without bogging down your network.
+MyTube is a lightweight, self-hosted streaming front end. YouTube videos, search, channels and playlists stream live, and Movies and Shows come from Jellyfin. Nothing is downloaded to the server.
 
 ## Architecture
 
 - **Backend:** FastAPI (Python 3.13) + SQLite. Runs locally on Windows PC (`http://localhost:8000`).
 - **Database:** `data/mytube.db` inside the project by default (internal disk on the server). Override with `MYTUBE_DB_PATH`. The database is git-ignored (see [.gitignore](./.gitignore)), so it is never committed.
 - **Media Engine:** Jellyfin server at `http://192.168.1.131:8096`.
-- **Storage:** Local media directory (`/media/devmon/EXTERNAL/yt_video` by default), accessed directly by MyTube and Jellyfin API.
+- **YouTube:** Streamed live with `yt-dlp` (`backend/youtube/`). No YouTube files are stored on the server; subscriptions and metadata live in `data/mytube.db`.
+- **Movies and Shows:** Served by Jellyfin from its own library.
 - **Client:** Modern Progressive Web App (PWA) compatible with Desktop Chrome/Edge/Firefox, Android phones/tablets, and iPhone/iPad.
 
 For Jellyfin credentials, user/library IDs, and migration steps, see [JELLYFIN_SETUP.md](./JELLYFIN_SETUP.md).
@@ -16,54 +17,51 @@ For Jellyfin credentials, user/library IDs, and migration steps, see [JELLYFIN_S
 
 ## Key Features
 
-1. **YouTube Subscription Feed:**
+1. **YouTube Home Feed:**
+   - Newest videos from the channels and playlists you subscribe to (`/api/yt/subscriptions`), read from the `yt_videos` metadata table.
    - Mixed chronologically by original YouTube upload date (`upload_date DESC`).
    - Auto-hides watched videos from feed once remaining playback time is **< 30 seconds**.
    - Filter chips: `Unwatched` vs `All Videos`.
 
-2. **Channel Browser:**
-   - Channel directory with unwatched badges.
-   - Channel detail page with filters: `All`, `Unwatched`, `Watched`.
+2. **YouTube Search, Channels and Playlists:**
+   - Search YouTube for videos, channels and playlists from the YouTube tab.
+   - Open a channel or playlist to subscribe or unsubscribe. Playlists can also be added to the Music tab as collections.
 
 3. **Movies Browser:**
-   - Filter chips: `Unwatched` (default) vs `All Videos`, shared with the Subscription Feed. Applies to the hero banner and every shelf; Continue Watching is always unwatched.
+   - Filter chips: `Unwatched` (default) vs `All Videos`, shared with the YouTube Home Feed. Applies to the hero banner and every shelf; Continue Watching is always unwatched.
 
 4. **High-Performance Player:**
    - **Direct Play from Jellyfin:** Client streams directly from Jellyfin without proxying media bytes through MyTube.
    - **Audio-Only Playback:** Select **Audio only** in the quality menu to stream the selected audio track without video.
    - **Multi-Audio Selector:** Supports multiple audio tracks (e.g. English, Vietnamese).
-   - **Subtitle Selector:** WebVTT captions directly from Jellyfin with `Off` toggle.
+   - **Subtitle Selector:** WebVTT captions from Jellyfin or YouTube with `Off` toggle.
    - **AI Subtitle Synthesis and Chat:** The watch page shows an AI Chat panel. While a subtitle track is selected, **AI Synthesis** sends the complete track to Google Gemini (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`) and shows a compact Markdown note in the subtitle's language. Once a saved note exists, the synthesis button is hidden; follow-up chat remains available. The note and chat expand within the page and use the main page scroller. Follow-up questions are answered from the same track, and the chat keeps the last 10 turns as context. Notes and chats are saved per user and per video, and they are removed when the item is removed during a Jellyfin sync. Set the `GEMINI_API_KEY` environment variable on the server; it is never stored in the repository. Rate limits and server errors are retried up to 3 times with exponential backoff.
    - **Hold for 1.8x Speed:** Press and hold screen or mouse anywhere on the video for > 250ms to speed up to 1.8x with animated on-screen badge; restores previous speed on release.
    - **Swipe to Seek:** On touch, swipe right to jump forward or left to jump back 5 seconds (keyboard arrows, double-tap, and lock-screen seek also use 5 seconds).
    - **Speed Selector:** 1.0x to 2.0x.
    - **Shadow Boost:** The sun button in the player (Off / Low / Medium / High) lifts dark areas so detail is visible in bright surroundings, such as outdoors on a phone or tablet. It is a display-only filter that does not change the stream, and the choice is saved in this browser. iOS Safari ignores CSS/SVG filters on video, so on iPhone and iPad the same gamma curve is drawn through a WebGL canvas over the video (DRM-protected streams stay unboosted).
-   - **Quality Selector:** 1080p to 144p (default 480p), with each option labeled by its estimated data use in MB per hour. Direct/original and audio-only don't show an estimate.
+   - **Quality Selector:** 1080p to 144p (default 480p on phones, 1080p on other devices), with each option labeled by its estimated data use in MB per hour. Direct/original and audio-only don't show an estimate.
    - **Data Usage Readout:** Estimated data consumed since the current playback started, shown under the player. Not stored.
    - **Fullscreen Support:** Desktop Fullscreen API + iOS Safari WebKit fullscreen.
    - **Background Playback on Lock Screen:** Utilizes `MediaSession API` so audio/video continues playing until the end of the file when phone screen is locked.
    - **Automatic Progress Sync:** Position reported every 3 seconds to keep resume points.
 
-4. **Users & Subscriptions:**
+5. **Users & Subscriptions:**
    - Each user has their own watch progress and resume positions for YouTube videos, movies and episodes.
-   - Channel subscriptions are per user; the home feed and search only show videos from channels you subscribe to. Movies and shows are shared.
-   - Delete permanently with one click (`DELETE /api/videos/{id}`).
-
-5. **Gone soon:**
-   - The bin tab (web and tvOS) lists your subscribed unwatched YouTube videos oldest first by `upload_date`, loaded in batches as you scroll (`GET /api/gone-soon`). These are the next candidates the space cleanup removes after videos watched by someone; turn off the unwatched filter to see watched videos, which the cleanup deletes first.
+   - Channel and playlist subscriptions are per user; the home feed only shows videos from what you subscribe to. Search covers all of YouTube. Movies and shows are shared.
 
 ---
 
 ## How to Run
 
 ### Linux Server
-Copy the `MyTube` folder into your Linux user's home directory, make sure `/media/devmon/EXTERNAL` is mounted and writable by that user, then run:
+Copy the `MyTube` folder into your Linux user's home directory, then run:
 ```bash
 cd ~/MyTube
 bash setup_linux.sh
 ```
 
-The script creates a virtual environment, installs the requirements, prompts for Jellyfin and storage settings, and installs/enables a systemd service running as your user. It stores service settings in `~/.config/mytube/mytube.env` with owner-only permissions. Leave the API-key prompt blank to use the value configured in `backend/config.py`.
+The script creates a virtual environment, installs the requirements, prompts for Jellyfin settings, and installs/enables a systemd service running as your user. It stores service settings in `~/.config/mytube/mytube.env` with owner-only permissions. Leave the API-key prompt blank to use the value configured in `backend/config.py`.
 
 Use `sudo systemctl status mytube` to check the service and `sudo journalctl -u mytube -f` to view its logs. The service listens on port `8000` by default; configure your firewall separately if clients need LAN access.
 
@@ -92,7 +90,7 @@ The helper is deliberately created for each deployment from the actual changed-f
 ### 1. Launch MyTube Server
 Double-click `start_mytube.bat` or run:
 ```powershell
-cd c:\Users\nhnha\Documents\video-tools\MyTube
+cd MyTube
 .\.venv\Scripts\activate
 uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
 ```
@@ -114,12 +112,28 @@ Install `app\build\outputs\apk\debug\app-debug.apk` on the phone (allow "Install
 
 Rebuild the APK only when the native wrapper changes. The web player talks to it through `window.MyTubeAndroid` (see `notifyNativePlayback` / `nativeCommand` in `frontend/js/player.js`).
 
-### 3. Automated Scraper Sync
-When `youtube_scrapper/runner.py` finishes downloading new videos, it automatically:
-1. Calls Jellyfin library refresh.
-2. Calls `http://127.0.0.1:8000/api/admin/scan` to index new videos into MyTube SQLite. The scan also removes DB rows for items no longer in Jellyfin, so a file deleted elsewhere cannot stay listed but unplayable.
-3. Calls `http://127.0.0.1:8000/api/admin/cleanup` to free space (see the scraper README).
+### 3. Library Scan (Movies and Shows)
+`POST /api/admin/scan` syncs the Movies and Shows libraries from Jellyfin into MyTube SQLite, and removes Movie and Show rows that are no longer in Jellyfin. YouTube data is not synced here; it comes from the `yt_*` tables, refreshed by the metadata extractor (section 4).
 
+```bash
 curl -X POST http://127.0.0.1:8000/api/admin/scan
+```
+```powershell
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/admin/scan
-curl -X POST http://127.0.0.1:8000/api/admin/cleanup
+```
+
+### 4. YouTube Streaming (`/api/yt`)
+MyTube searches, browses and streams YouTube itself through `backend/youtube/`. It replaces the separate `mytube_live` POC service, which is being retired (its code stays in `mytube_live/` until the port is fully verified).
+
+- Search and browse: `GET /api/yt/search?q=&sort=`, `GET /api/yt/search/channels?q=`, `GET /api/yt/channel?ref=&sort=`, `GET /api/yt/channel/search?ref=&q=`, `GET /api/yt/channel/playlists?ref=`, `GET /api/yt/playlist/{playlist_id}`, `GET /api/yt/related/{video_id}`, `GET /api/yt/video/{video_id}`, `GET /api/yt/video/{video_id}/subtitle`.
+- HLS: `GET /api/yt/hls/{video_id}/master.m3u8` (video), `GET /api/yt/hls/{video_id}/audio.m3u8` (audio only), plus the track playlists and segments under `/tracks/`.
+- Subscriptions (per user, `X-MyTube-User` header): `GET /api/yt/subscriptions`, `POST /api/yt/subscriptions` with `{"kind": "channel" | "playlist", "source_id": "..."}`, `DELETE /api/yt/subscriptions/{kind}/{source_id}`.
+- Playback: `GET /api/videos/{video_id}/playback?mode=video|audio` returns the HLS URL for YouTube ids. Progress and watched endpoints store YouTube progress with `media_type = 'youtube'`.
+
+Subscribed channels and playlists are refreshed into `yt_channels`, `yt_playlists`, `yt_videos` and `yt_playlist_items` by the metadata extractor. See `youtube_metadata_extractor/README.md`:
+
+```powershell
+.\.venv\Scripts\python.exe -m youtube_metadata_extractor --once
+```
+
+Cookies for age-restricted or bot-checked videos are read from the `MYTUBE_LIVE_COOKIES` env var (same as the POC).

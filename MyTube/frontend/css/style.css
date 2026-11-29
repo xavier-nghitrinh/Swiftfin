@@ -242,14 +242,6 @@ label,
   gap: 12px;
 }
 
-.channel-header-avatar {
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  object-fit: cover;
-  background: #333;
-}
-
 .section-title {
   font-size: 1.3rem;
   font-weight: 700;
@@ -259,12 +251,6 @@ label,
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
-}
-
-.gone-soon-note {
-  color: var(--text-muted);
-  font-size: 0.85rem;
-  padding: 6px 0;
 }
 
 .chip {
@@ -294,6 +280,77 @@ label,
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
   gap: 24px 16px;
+}
+
+/* YouTube search, channel and playlist entity cards */
+.video-grid.yt-entity-grid {
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+}
+
+.yt-entity-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  cursor: pointer;
+  border-radius: 12px;
+}
+
+.yt-entity-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #222;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 2rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.yt-entity-thumb.round {
+  width: 120px;
+  aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  margin: 0 auto;
+}
+
+.yt-entity-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.yt-entity-info {
+  min-width: 0;
+}
+
+.yt-entity-card:hover .yt-entity-thumb {
+  opacity: 0.9;
+}
+
+.btn-subscribe {
+  border: 1px solid var(--accent-red);
+  background: var(--accent-red);
+  color: #fff;
+  padding: 8px 18px;
+  border-radius: 18px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-subscribe.active {
+  background: transparent;
+  color: var(--text-main);
+  border-color: var(--control-border);
+}
+
+.btn-subscribe:hover {
+  filter: brightness(1.1);
 }
 
 .video-card {
@@ -458,197 +515,6 @@ label,
   font-size: 1rem;
   font-weight: 600;
   margin-bottom: 6px;
-}
-
-.channel-card-meta {
-  font-size: 0.82rem;
-  color: var(--text-muted);
-}
-
-/* Scraper channels panel (Channels page) */
-.scraper-panel {
-  margin: 0 0 24px;
-  padding: 16px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-color);
-  border-radius: 12px;
-}
-
-.scraper-panel-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.scraper-status {
-  margin: 4px 0 0;
-  font-size: 0.85rem;
-  color: var(--text-muted);
-}
-
-.scraper-panel button.chip {
-  background: transparent;
-}
-
-.scraper-panel button.chip.active {
-  background: var(--text-main);
-}
-
-.scraper-form {
-  margin-top: 16px;
-  padding: 16px;
-  background: var(--bg-hover);
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
-}
-
-.scraper-form-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 12px;
-  margin-top: 16px;
-}
-
-.scraper-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 0.82rem;
-  color: var(--text-muted);
-}
-
-.scraper-field input,
-.scraper-field select {
-  padding: 8px 10px;
-  background: var(--bg-card);
-  color: var(--text-main);
-  border: 1px solid var(--control-border);
-  border-radius: 6px;
-  font: inherit;
-}
-
-.scraper-field input:focus,
-.scraper-field select:focus {
-  outline: none;
-  border-color: var(--text-main);
-}
-
-.scraper-checkbox {
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-  align-self: end;
-}
-
-.scraper-form-error {
-  min-height: 1.2em;
-  margin: 10px 0 0;
-  font-size: 0.85rem;
-  color: var(--accent-red);
-}
-
-.scraper-form-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.scraper-form-spacer {
-  flex: 1;
-}
-
-.scraper-list {
-  list-style: none;
-  margin: 16px 0 0;
-  padding: 0;
-}
-
-.scraper-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 8px;
-  border-bottom: 1px solid var(--border-color);
-}
-
-.scraper-row:last-child {
-  border-bottom: none;
-}
-
-.scraper-row-identity {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex: 1;
-  min-width: 0;
-  color: inherit;
-  text-decoration: none;
-}
-
-a.scraper-row-identity:hover .scraper-row-name {
-  text-decoration: underline;
-}
-
-.scraper-row .channel-avatar {
-  width: 48px;
-  height: 48px;
-  font-size: 1.2rem;
-  flex-shrink: 0;
-}
-
-.scraper-row-text {
-  min-width: 0;
-}
-
-.scraper-row-name {
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.scraper-row-meta {
-  margin-top: 2px;
-  font-size: 0.82rem;
-  color: var(--text-muted);
-}
-
-.scraper-row-actions {
-  display: flex;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.scraper-icon-btn {
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: transparent;
-  border: 1px solid var(--text-main);
-  border-radius: 50%;
-  color: var(--text-main);
-  cursor: pointer;
-}
-
-.scraper-icon-btn svg {
-  width: 18px;
-  height: 18px;
-}
-
-.scraper-icon-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-  color: var(--text-main);
-}
-
-.scraper-icon-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 
 /* User Selection Screen */
@@ -1941,9 +1807,58 @@ video {
   border-radius: 3px;
 }
 
-.feed-continue-watching .video-card {
-  flex: 0 0 var(--feed-video-card-width, 290px);
-  width: var(--feed-video-card-width, 290px);
+.shelf-track > .video-card {
+  flex: 0 0 260px;
+  width: 260px;
+}
+
+.yt-filter-panel {
+  margin-bottom: 20px;
+  padding: 12px 16px;
+  border: 1px solid var(--border-color, rgba(255,255,255,0.1));
+  border-radius: 10px;
+  background: var(--surface-color, rgba(255,255,255,0.03));
+}
+
+.yt-filter-panel summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.yt-filter-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.yt-filter-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.yt-filter-form input {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color, rgba(255,255,255,0.15));
+  background: var(--bg-main, #111);
+  color: var(--text-main);
+}
+
+.yt-filter-actions {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.yt-filter-hint {
+  margin-top: 10px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
 }
 
 /* Poster Card (2:3 Aspect Ratio) */
@@ -2682,10 +2597,6 @@ video {
 
 .music-icon-btn.active {
   color: var(--accent-blue);
-}
-
-.music-icon-btn.music-favorite-btn.active {
-  color: var(--accent-red);
 }
 
 .music-icon-btn svg {

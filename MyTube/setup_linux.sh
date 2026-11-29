@@ -8,7 +8,6 @@ CONFIG_DIR="$HOME/.config/mytube"
 ENV_FILE="$CONFIG_DIR/mytube.env"
 SERVICE_NAME="mytube"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
-DEFAULT_STORAGE_ROOT="/media/devmon/EXTERNAL"
 
 die() {
     printf 'Error: %s\n' "$*" >&2
@@ -44,8 +43,6 @@ if [[ ! -f "$ENV_FILE" ]]; then
     chmod 700 "$CONFIG_DIR"
 
     prompt_default "Jellyfin URL" "${JELLYFIN_URL:-http://127.0.0.1:8096}" JELLYFIN_URL
-    prompt_default "Storage root for the database" "${MYTUBE_STORAGE_ROOT:-$DEFAULT_STORAGE_ROOT}" STORAGE_ROOT
-    prompt_default "Local media directory" "${MYTUBE_REMOTE_MEDIA_DIR:-$STORAGE_ROOT/yt_video}" MEDIA_DIR
     prompt_default "MyTube bind address" "${MYTUBE_HOST:-0.0.0.0}" MYTUBE_HOST
     prompt_default "MyTube port" "${MYTUBE_PORT:-8000}" MYTUBE_PORT
 
@@ -56,8 +53,6 @@ if [[ ! -f "$ENV_FILE" ]]; then
     fi
 
     [[ "$JELLYFIN_URL" =~ ^https?://[^[:space:]]+$ ]] || die "Jellyfin URL must start with http:// or https:// and contain no spaces."
-    [[ "$STORAGE_ROOT" == /* && "$MEDIA_DIR" == /* ]] || die "Storage root and media directory must be absolute paths."
-    [[ "$STORAGE_ROOT" != *[[:space:]]* && "$MEDIA_DIR" != *[[:space:]]* ]] || die "Storage paths cannot contain spaces."
     [[ "$MYTUBE_HOST" != *[[:space:]]* ]] || die "Bind address cannot contain spaces."
     [[ "$MYTUBE_PORT" =~ ^[0-9]+$ ]] && (( MYTUBE_PORT >= 1 && MYTUBE_PORT <= 65535 )) || die "Port must be between 1 and 65535."
     [[ "$JELLYFIN_API_KEY" != *$'\n'* ]] || die "API key cannot contain a newline."
@@ -67,8 +62,6 @@ if [[ ! -f "$ENV_FILE" ]]; then
         {
             printf 'JELLYFIN_URL=%s\n' "$JELLYFIN_URL"
             [[ -z "$JELLYFIN_API_KEY" ]] || printf 'JELLYFIN_API_KEY=%s\n' "$JELLYFIN_API_KEY"
-            printf 'MYTUBE_STORAGE_ROOT=%s\n' "$STORAGE_ROOT"
-            printf 'MYTUBE_REMOTE_MEDIA_DIR=%s\n' "$MEDIA_DIR"
             printf 'MYTUBE_HOST=%s\n' "$MYTUBE_HOST"
             printf 'MYTUBE_PORT=%s\n' "$MYTUBE_PORT"
         } > "$ENV_FILE"
@@ -79,19 +72,11 @@ else
     printf 'Keeping existing configuration: %s\n' "$ENV_FILE"
 fi
 
-STORAGE_ROOT="$(read_env_value MYTUBE_STORAGE_ROOT)"
-MEDIA_DIR="$(read_env_value MYTUBE_REMOTE_MEDIA_DIR)"
 MYTUBE_HOST="$(read_env_value MYTUBE_HOST)"
 MYTUBE_PORT="$(read_env_value MYTUBE_PORT)"
-STORAGE_ROOT="${STORAGE_ROOT:-$DEFAULT_STORAGE_ROOT}"
-MEDIA_DIR="${MEDIA_DIR:-$STORAGE_ROOT}"
 MYTUBE_HOST="${MYTUBE_HOST:-0.0.0.0}"
 MYTUBE_PORT="${MYTUBE_PORT:-8000}"
 
-[[ "$STORAGE_ROOT" == /* && "$MEDIA_DIR" == /* ]] || die "Storage paths in $ENV_FILE must be absolute."
-[[ "$STORAGE_ROOT" != *[[:space:]]* && "$MEDIA_DIR" != *[[:space:]]* ]] || die "Storage paths cannot contain spaces."
-[[ -d "$STORAGE_ROOT" && -w "$STORAGE_ROOT" ]] || die "Storage root must exist and be writable by $APP_USER: $STORAGE_ROOT"
-[[ -d "$MEDIA_DIR" && -r "$MEDIA_DIR" && -w "$MEDIA_DIR" ]] || die "Media directory must exist and be readable and writable: $MEDIA_DIR"
 [[ "$MYTUBE_PORT" =~ ^[0-9]+$ ]] && (( MYTUBE_PORT >= 1 && MYTUBE_PORT <= 65535 )) || die "Port in $ENV_FILE must be between 1 and 65535."
 
 if [[ ! -x "$VENV_DIR/bin/python" ]]; then
@@ -107,7 +92,6 @@ cat > "$SERVICE_TMP" <<EOF
 Description=MyTube
 After=network-online.target
 Wants=network-online.target
-RequiresMountsFor=$STORAGE_ROOT $MEDIA_DIR
 
 [Service]
 Type=simple

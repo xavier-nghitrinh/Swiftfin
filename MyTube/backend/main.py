@@ -1,6 +1,5 @@
 import logging
 import re
-from pathlib import Path
 from typing import Any, Dict, Literal, Optional
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
@@ -13,14 +12,13 @@ from backend.database import get_db, init_db
 from backend.scanner import scan_and_sync
 from backend.feed_service import FeedService
 from backend.playback_service import PlaybackService
-from backend.cleanup_service import CleanupService
 from backend.movies_service import MoviesService
 from backend.music_service import MusicService
 from backend.shows_service import ShowsService
 from backend.user_service import UserService
-from backend.scraper_channels_service import ScraperChannelError, ScraperChannelService
 from backend.jellyfin_client import jellyfin
 from backend.synthesis_service import SynthesisError, ask_video_question, load_video_ai, synthesize_subtitle
+from backend.youtube.router import build_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("mytube.api")
@@ -47,23 +45,6 @@ class ProgressPayload(BaseModel):
 
 class UserPayload(BaseModel):
     name: Optional[str] = None
-
-class SubscriptionPayload(BaseModel):
-    subscribed: bool
-
-class ScraperChannelPayload(BaseModel):
-    name: str
-    url: str
-    mode: Literal["video", "audio"] = "video"
-    resolution: Literal[480, 720, 1080, 1440, 2160] = 1080
-    audio_format: Literal["m4a", "mp3", "flac"] = "m4a"
-    voice_language: str = ""
-    subtitle_language: str = ""
-    min_views: int = Field(0, ge=0)
-    title_contains: str = ""
-    min_duration_minutes: int = Field(5, ge=0)
-    date_days: int = Field(5, ge=0)
-    enabled: bool = True
 
 class SynthesisPayload(BaseModel):
     subtitle_index: int
@@ -132,113 +113,34 @@ def get_home_feed(
     """YouTube-like Subscription Feed: newest videos from the user's subscribed channels, hiding watched."""
     return FeedService.get_home_feed(user["user_id"], limit=limit, offset=offset, unplayed_only=unplayed_only)
 
-@app.get("/api/gone-soon")
-def get_gone_soon(
-    limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
-    unplayed_only: bool = Query(True),
-    user: Dict[str, Any] = Depends(get_current_user),
-):
-    """Subscribed videos in cleanup order: watched by anyone first, then oldest first. The next ones the automatic space cleanup will delete."""
-    return FeedService.get_gone_soon(user["user_id"], limit=limit, offset=offset, unplayed_only=unplayed_only)
+@app.get("/api/home/continue-watching")
+def get_continue_watching(user: Dict[str, Any] = Depends(get_current_user)):
+    """The user's 10 most recently played YouTube videos that are started but not finished."""
+    return FeedService.get_continue_watching(user["user_id"])
 
-@app.get("/api/continue-watching")
-def get_continue_watching(
-    limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
-    user: Dict[str, Any] = Depends(get_current_user),
-):
-    """Partly watched videos from any screen (subscriptions, channels, gone soon), most recently played first."""
-    return FeedService.get_continue_watching(user["user_id"], limit=limit, offset=offset)
-
-@app.get("/api/channels")
-def get_channels(
-    subscription: str = Query("all", pattern="^(all|subscribed|unsubscribed)$"),
-    user: Dict[str, Any] = Depends(get_current_user),
-):
-    """All channels with the user's subscription flag and unread counts."""
-    return FeedService.get_channels(user["user_id"], subscription=subscription)
-
-@app.get("/api/channels/{channel_id}")
-def get_channel(channel_id: str, user: Dict[str, Any] = Depends(get_current_user)):
-    ch = FeedService.get_channel_detail(channel_id, user["user_id"])
-    if not ch:
-        raise HTTPException(status_code=404, detail="Channel not found")
-    return ch
-
-@app.put("/api/channels/{channel_id}/subscription")
-def set_channel_subscription(
-    channel_id: str,
-    payload: SubscriptionPayload,
-    user: Dict[str, Any] = Depends(get_current_user),
-):
-    if not FeedService.get_channel_detail(channel_id, user["user_id"]):
-        raise HTTPException(status_code=404, detail="Channel not found")
-    UserService.set_subscription(user["user_id"], channel_id, payload.subscribed)
-    return {"channel_id": channel_id, "subscribed": payload.subscribed}
-
-def _scraper_call(func, *args):
-    try:
-        return func(*args)
-    except ScraperChannelError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
-
-@app.get("/api/scraper/channels")
-def list_scraper_channels(user: Dict[str, Any] = Depends(get_current_user)):
-    """All channels in the youtube_scrapper channels.json, as the scraper reads them."""
-    return {"channels": _scraper_call(ScraperChannelService.list_channels)}
-
-@app.post("/api/scraper/channels", status_code=201)
-def add_scraper_channel(payload: ScraperChannelPayload, user: Dict[str, Any] = Depends(get_current_user)):
-    """Add a channel to the scraper config. The scraper's next run picks it up."""
-    return _scraper_call(ScraperChannelService.add_channel, payload.model_dump())
-
-@app.put("/api/scraper/channels/{name:path}")
-def update_scraper_channel(
-    name: str,
-    payload: ScraperChannelPayload,
-    user: Dict[str, Any] = Depends(get_current_user),
-):
-    """Replace a scraper channel's settings, looked up by its current name."""
-    return _scraper_call(ScraperChannelService.update_channel, name, payload.model_dump())
-
-@app.delete("/api/scraper/channels/{name:path}", status_code=204)
-def delete_scraper_channel(name: str, user: Dict[str, Any] = Depends(get_current_user)):
-    """Remove a channel from the scraper config. Downloaded files are not deleted."""
-    _scraper_call(ScraperChannelService.delete_channel, name)
-    return Response(status_code=204)
-
-@app.get("/api/channels/{channel_id}/videos")
-def get_channel_videos(
-    channel_id: str,
-    filter_type: str = Query("all", pattern="^(all|unwatched)$"),
-    limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
-    user: Dict[str, Any] = Depends(get_current_user),
-):
-    """Browse all videos inside a specific channel with filter."""
-    return FeedService.get_channel_videos(channel_id, user["user_id"], filter_type=filter_type, limit=limit, offset=offset)
-
-@app.get("/api/videos/{video_id}")
-def get_video(video_id: str, user: Dict[str, Any] = Depends(get_current_user)):
-    video = FeedService.get_video(video_id, user["user_id"])
-    if not video:
-        raise HTTPException(status_code=404, detail="Video not found")
-    return video
+@app.get("/api/videos/{video_id}/details")
+def get_video_details(video_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    """DB-only YouTube metadata so the watch header renders without waiting on yt-dlp."""
+    data = PlaybackService.get_video_details(video_id, user["user_id"])
+    if data is None:
+        raise HTTPException(status_code=404, detail="YouTube video not found in library")
+    return data
 
 @app.get("/api/videos/{video_id}/playback")
 def get_playback_info(
     video_id: str,
-    audio_stream_index: Optional[int] = None,
+    audio_stream_index: Optional[str] = Query(None, max_length=32),
     quality: Optional[str] = None,
+    mode: Optional[Literal["video", "audio"]] = None,
     user: Dict[str, Any] = Depends(get_current_user),
 ):
-    """Return proxy-backed Jellyfin stream URLs, playback options, tracks, and the user's resume position."""
+    """Return proxy-backed Jellyfin stream URLs (or the YouTube HLS URL for YouTube items), tracks, and the user's resume position."""
     data = PlaybackService.get_playback_data(
         video_id,
         user["user_id"],
         audio_stream_index=audio_stream_index,
         quality=quality,
+        mode=mode,
     )
     if not data:
         raise HTTPException(status_code=404, detail="Video not found")
@@ -259,13 +161,11 @@ def proxy_jellyfin_media(item_id: str, resource: str, request: Request):
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("""
-            SELECT 1 FROM videos WHERE jellyfin_item_id = ?
-            UNION ALL SELECT 1 FROM movies WHERE jellyfin_item_id = ?
+            SELECT 1 FROM movies WHERE jellyfin_item_id = ?
             UNION ALL SELECT 1 FROM shows WHERE jellyfin_item_id = ?
             UNION ALL SELECT 1 FROM episodes WHERE jellyfin_item_id = ?
-            UNION ALL SELECT 1 FROM music_tracks WHERE track_id = ? OR image_item_id = ?
             LIMIT 1
-        """, (item_id, item_id, item_id, item_id, item_id, item_id))
+        """, (item_id, item_id, item_id))
         if not cursor.fetchone():
             raise HTTPException(status_code=404, detail="Jellyfin item not found")
 
@@ -370,11 +270,6 @@ def mark_video_unwatched(video_id: str, user: Dict[str, Any] = Depends(get_curre
         raise HTTPException(status_code=404, detail="Video not found")
     return {"status": "ok", "video_id": video_id, "watched": False}
 
-@app.delete("/api/videos/{video_id}", dependencies=[Depends(get_current_user)])
-def delete_video_permanently(video_id: str):
-    """Immediately delete video permanently from SSD via Jellyfin."""
-    return CleanupService.delete_permanently(video_id)
-
 @app.get("/api/movies/home")
 def get_movies_home(
     filter_type: str = Query("all", pattern="^(all|unwatched)$"),
@@ -441,7 +336,7 @@ def list_music_favorites(user: Dict[str, Any] = Depends(get_current_user)):
 
 @app.put("/api/music/tracks/{track_id}/favorite")
 def set_music_favorite(track_id: str, payload: MusicFavoritePayload, user: Dict[str, Any] = Depends(get_current_user)):
-    if not MusicService.track_exists(track_id):
+    if not MusicService.track_exists(user["user_id"], track_id):
         raise HTTPException(status_code=404, detail="Track not found")
     MusicService.set_favorite(user["user_id"], track_id, payload.favorite)
     return {"track_id": track_id, "favorite": payload.favorite}
@@ -449,7 +344,7 @@ def set_music_favorite(track_id: str, payload: MusicFavoritePayload, user: Dict[
 @app.post("/api/music/tracks/{track_id}/played")
 def record_music_play(track_id: str, user: Dict[str, Any] = Depends(get_current_user)):
     """Count a play once the listener has heard enough of the track (the client decides when)."""
-    if not MusicService.track_exists(track_id):
+    if not MusicService.track_exists(user["user_id"], track_id):
         raise HTTPException(status_code=404, detail="Track not found")
     MusicService.record_play(user["user_id"], track_id)
     return {"status": "ok"}
@@ -499,31 +394,14 @@ def remove_music_playlist_item(playlist_id: str, item_id: int, user: Dict[str, A
         raise HTTPException(status_code=404, detail="Playlist item not found")
     return Response(status_code=204)
 
-@app.get("/api/search")
-def search_videos(q: str = Query(..., min_length=1), user: Dict[str, Any] = Depends(get_current_user)):
-    return FeedService.search(q, user["user_id"])
-
 @app.get("/api/stats")
 def get_stats(user: Dict[str, Any] = Depends(get_current_user)):
     return FeedService.get_stats(user["user_id"])
 
 @app.api_route("/api/admin/scan", methods=["GET", "POST"])
-async def trigger_scan(request: Request, force: bool = False):
-    """Trigger library indexing from Jellyfin and SSD metadata."""
-    is_force = force
-    if not is_force and request.method == "POST":
-        try:
-            body = await request.json()
-            if isinstance(body, dict) and body.get("force"):
-                is_force = True
-        except Exception:
-            pass
-    return scan_and_sync(force_full=is_force)
-
-@app.post("/api/admin/cleanup")
-def trigger_space_cleanup():
-    """Delete the oldest YouTube videos through Jellyfin while the media folder exceeds MYTUBE_MAX_MEDIA_GB."""
-    return CleanupService.run_space_cleanup()
+def trigger_scan():
+    """Sync the Movies and Shows libraries from Jellyfin. YouTube content is not synced here."""
+    return scan_and_sync()
 
 @app.post("/api/videos/stop-encodings")
 def stop_active_encodings():
@@ -532,6 +410,8 @@ def stop_active_encodings():
     jellyfin.stop_active_encodings("mytube_ios")
     jellyfin.stop_active_encodings("mytube_web")
     return {"status": "ok"}
+
+app.include_router(build_router(get_current_user))
 
 # Serve Frontend PWA Static Files if frontend directory exists
 frontend_dir = BASE_DIR / "frontend"

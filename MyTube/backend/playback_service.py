@@ -1,32 +1,91 @@
 import json
 import logging
 from typing import Dict, Any, Optional, List
+from urllib.parse import urlencode
 from backend.config import (
     REMAINING_SECONDS_THRESHOLD,
 )
+from fastapi import HTTPException
 from backend.database import get_db, now_iso, find_media_item
 from backend.jellyfin_client import jellyfin
 from backend.user_service import UserService
+from backend.youtube import live
 
 logger = logging.getLogger("mytube.playback")
+
+# Target bitrate (bits/sec) per video height. Used for Jellyfin presets and for the data-usage estimate of every source.
+BITRATE_BY_HEIGHT = {
+    2160: 20_000_000,
+    1440: 12_000_000,
+    1080: 10_000_000,
+    720: 4_000_000,
+    480: 1_500_000,
+    360: 750_000,
+    240: 400_000,
+    144: 150_000,
+}
+AUDIO_ONLY_BITRATE = 128_000
+DEFAULT_HEIGHT = 1080
+
+
+def mb_per_hour_for_bitrate(bitrate: int) -> int:
+    """Decimal megabytes per hour of media at the given bitrate."""
+    return round(bitrate * 3600 / 8 / 1_000_000)
+
+
+def mb_per_hour_for_height(height: int) -> int:
+    """Estimated data per hour for a video height. Rounds up to the next ladder rung so in-between heights are not under-estimated."""
+    rungs = sorted(BITRATE_BY_HEIGHT)
+    rung = next((h for h in rungs if h >= height), rungs[-1])
+    return mb_per_hour_for_bitrate(BITRATE_BY_HEIGHT[rung])
+
+
+def _requested_height(quality: Optional[str]) -> Optional[int]:
+    """Parse an explicit "720p"-style quality; "auto" and unknown values return None."""
+    if quality and quality.endswith("p") and quality[:-1].isdigit():
+        return int(quality[:-1])
+    return None
+
+
+def _served_height(heights: List[int], wanted: int) -> Optional[int]:
+    """Mirrors live._pick_video: highest rendition at or below the wanted height, otherwise the lowest."""
+    within = [h for h in heights if h <= wanted]
+    if within:
+        return max(within)
+    return min(heights) if heights else None
+
+
+def _hls_url(video_id: str, playlist: str, params: Dict[str, Any]) -> str:
+    query = urlencode(params)
+    base = f"/api/yt/hls/{video_id}/{playlist}"
+    return f"{base}?{query}" if query else base
 
 class PlaybackService:
     @staticmethod
     def get_playback_data(
         video_id: str,
         user_id: str,
-        audio_stream_index: Optional[int] = None,
-        quality: Optional[str] = None
+        audio_stream_index: Optional[str] = None,
+        quality: Optional[str] = None,
+        mode: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
         """Retrieve stream URL, quality choices, tracks, and the user's resume state for client playback across YouTube, Movies, and Episodes."""
         with get_db() as conn:
             cursor = conn.cursor()
             media, media_type = find_media_item(cursor, video_id)
             if not media:
+                media = PlaybackService._live_youtube_media(video_id)
+            if not media:
                 return None
             progress = UserService.progress_fields(UserService.get_progress(cursor, user_id, video_id))
 
         item_id = media["jellyfin_item_id"]
+        if item_id is None:
+            return PlaybackService._streamed_youtube_playback(media, progress, mode, quality, audio_stream_index)
+
+        # Jellyfin audio indexes are integers; YouTube format IDs are strings and never reach this path
+        requested_audio = int(audio_stream_index) if audio_stream_index is not None and audio_stream_index.isdigit() else None
+
         audio_meta_labels: List[str] = []
         raw_audio_meta = media.get("audio_meta") or ""
         if raw_audio_meta:
@@ -79,8 +138,8 @@ class PlaybackService:
             logger.warning(f"Failed to fetch streams from Jellyfin for {item_id}: {e}")
 
         first_audio_index = audio_tracks[0]["index"] if audio_tracks else 1
-        target_audio_index = audio_stream_index if audio_stream_index is not None else first_audio_index
-        use_hls_for_audio = (audio_stream_index is not None and audio_stream_index != first_audio_index)
+        target_audio_index = requested_audio if requested_audio is not None else first_audio_index
+        use_hls_for_audio = (requested_audio is not None and requested_audio != first_audio_index)
 
         # Inspect video properties
         video_width = video_stream.get("Width") or 0
@@ -95,14 +154,14 @@ class PlaybackService:
         unsupported_audio_codecs = {"truehd", "eac3", "dts", "dtshd", "dca", "mlp"}
         needs_audio_transcode = target_audio_codec in unsupported_audio_codecs
 
-        # Quality presets (bitrate in bits/sec; MB/h is derived from it, decimal MB)
+        # Quality presets; the bitrate ladder is shared with the data-usage estimate
         quality_map = {
-            "1080p": {"width": 1920, "height": 1080, "bitrate": 10000000},
-            "720p": {"width": 1280, "height": 720, "bitrate": 4000000},
-            "480p": {"width": 854, "height": 480, "bitrate": 1500000},
-            "360p": {"width": 640, "height": 360, "bitrate": 750000},
-            "240p": {"width": 426, "height": 240, "bitrate": 400000},
-            "144p": {"width": 256, "height": 144, "bitrate": 150000},
+            "1080p": {"width": 1920, "height": 1080, "bitrate": BITRATE_BY_HEIGHT[1080]},
+            "720p": {"width": 1280, "height": 720, "bitrate": BITRATE_BY_HEIGHT[720]},
+            "480p": {"width": 854, "height": 480, "bitrate": BITRATE_BY_HEIGHT[480]},
+            "360p": {"width": 640, "height": 360, "bitrate": BITRATE_BY_HEIGHT[360]},
+            "240p": {"width": 426, "height": 240, "bitrate": BITRATE_BY_HEIGHT[240]},
+            "144p": {"width": 256, "height": 144, "bitrate": BITRATE_BY_HEIGHT[144]},
         }
 
         # Resolve requested quality; no quality requested defaults to 480p, explicit "direct" keeps the original stream
@@ -127,7 +186,7 @@ class PlaybackService:
             use_hls = bool(is_over_1080p or is_hevc or needs_audio_transcode or use_hls_for_audio)
 
         def preset_entry(preset_id):
-            mb_per_hour = round(quality_map[preset_id]["bitrate"] * 3600 / 8 / 1000000)
+            mb_per_hour = mb_per_hour_for_bitrate(quality_map[preset_id]["bitrate"])
             return {
                 "id": preset_id,
                 "label": f"{preset_id} ({mb_per_hour} MB/h)",
@@ -136,7 +195,12 @@ class PlaybackService:
             }
 
         available_qualities = [
-            {"id": "auto", "label": "Auto (1080p)", "is_active": active_quality == "auto", "mb_per_hour": None},
+            {
+                "id": "auto",
+                "label": "Auto (1080p)",
+                "is_active": active_quality == "auto",
+                "mb_per_hour": mb_per_hour_for_height(DEFAULT_HEIGHT),
+            },
             *[preset_entry(preset_id) for preset_id in ("1080p", "720p", "480p", "360p", "240p", "144p")],
         ]
         if audio_tracks:
@@ -144,13 +208,13 @@ class PlaybackService:
                 "id": "audio_only",
                 "label": "Audio only",
                 "is_active": active_quality == "audio_only",
-                "mb_per_hour": None,
+                "mb_per_hour": mb_per_hour_for_bitrate(AUDIO_ONLY_BITRATE),
             })
         available_qualities.append({
             "id": "direct",
             "label": "Original / Direct",
             "is_active": active_quality == "direct",
-            "mb_per_hour": None,
+            "mb_per_hour": mb_per_hour_for_height(video_height or DEFAULT_HEIGHT),
         })
 
         # Clean up any previous active ffmpeg encoding sessions before starting a new stream
@@ -224,11 +288,156 @@ class PlaybackService:
         }
 
     @staticmethod
+    def _live_youtube_media(video_id: str) -> Optional[Dict[str, Any]]:
+        """Metadata for a YouTube video from search that the extractor has not stored yet."""
+        try:
+            live.check_ids(video_id)
+            info = live.video(video_id)
+        except HTTPException:
+            return None
+        raw_date = info.get("upload_date") or ""
+        upload_date = f"{raw_date[:4]}-{raw_date[4:6]}-{raw_date[6:]}" if len(raw_date) == 8 and raw_date.isdigit() else ""
+        return {
+            "video_id": video_id,
+            "title": info.get("title") or video_id,
+            "description": info.get("description") or "",
+            "upload_date": upload_date,
+            "channel_id": "",
+            "channel_name": info.get("channel") or "",
+            "channel_thumbnail_url": "",
+            "duration": info.get("duration"),
+            "view_count": info.get("views"),
+            "thumbnail_url": f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+            "jellyfin_item_id": None,
+        }
+
+    @staticmethod
+    def _streamed_youtube_playback(
+        media: Dict[str, Any],
+        progress: Dict[str, Any],
+        mode: Optional[str],
+        quality: Optional[str],
+        audio_stream_index: Optional[str],
+    ) -> Dict[str, Any]:
+        """Playback payload for a YouTube video streamed through /api/yt (no download, no Jellyfin item)."""
+        video_id = media["video_id"]
+        try:
+            info = live.video(video_id)
+        except Exception as e:
+            logger.warning(f"Failed to read YouTube formats for {video_id}: {e}")
+            info = {}
+
+        heights = sorted({q["height"] for q in info.get("qualities") or []}, reverse=True)
+        audio_tracks_info = info.get("audio_tracks") or []
+        default_audio = info.get("default_audio")
+
+        requested_height = _requested_height(quality)
+        auto_height = _served_height(heights, live.DEFAULT_HEIGHT)
+        served_height = _served_height(heights, requested_height) if requested_height is not None else auto_height
+        active_quality = f"{served_height}p" if requested_height is not None and served_height is not None else "auto"
+
+        qualities = [{
+            "id": "auto",
+            "label": f"Auto ({auto_height}p)" if auto_height else "Auto",
+            "is_active": active_quality == "auto",
+            "mb_per_hour": mb_per_hour_for_height(auto_height or DEFAULT_HEIGHT),
+        }]
+        for h in heights:
+            mb_per_hour = mb_per_hour_for_height(h)
+            qualities.append({
+                "id": f"{h}p",
+                "label": f"{h}p ({mb_per_hour} MB/h)",
+                "is_active": active_quality == f"{h}p",
+                "mb_per_hour": mb_per_hour,
+            })
+
+        track_ids = {t["format_id"] for t in audio_tracks_info}
+        requested_audio = audio_stream_index if audio_stream_index in track_ids else None
+        selected_audio = requested_audio or default_audio
+
+        # Defaults keep the plain auto URL; explicit choices are added as query params the HLS routes accept
+        if mode == "audio":
+            hls_url = _hls_url(video_id, "audio.m3u8", {"audio": requested_audio} if requested_audio else {})
+        else:
+            hls_params: Dict[str, Any] = {}
+            if active_quality != "auto":
+                hls_params["height"] = served_height
+            if requested_audio:
+                hls_params["audio"] = requested_audio
+            hls_url = _hls_url(video_id, "master.m3u8", hls_params)
+
+        audio_tracks = [{
+            "index": t["format_id"],
+            "language": t.get("language") or "",
+            "title": t["label"],
+            "codec": t.get("codec") or "",
+            "is_default": t["format_id"] == default_audio,
+        } for t in audio_tracks_info]
+
+        subtitles = []
+        for i, s in enumerate(info.get("subtitles") or []):
+            query = urlencode({"lang": s["lang"], "auto": "true" if s["auto"] else "false"})
+            subtitles.append({
+                "index": i,
+                "language": s["lang"],
+                "title": f"{s['name']} (auto)" if s["auto"] else s["name"],
+                "codec": "vtt",
+                "url": f"/api/yt/video/{video_id}/subtitle?{query}",
+                "is_default": False,
+            })
+
+        return {
+            **PlaybackService._youtube_details(media, progress),
+            "stream_url": None,
+            "audio_only_url": None,
+            "hls_url": hls_url,
+            "hls_ios_url": hls_url,
+            "use_hls": True,
+            "current_quality": active_quality,
+            "qualities": qualities,
+            "selected_audio_index": selected_audio,
+            "jellyfin_item_id": None,
+            "media_type": "youtube",
+            "audio_tracks": audio_tracks,
+            "subtitles": subtitles,
+        }
+
+    @staticmethod
+    def _youtube_details(media: Dict[str, Any], progress: Dict[str, Any]) -> Dict[str, Any]:
+        """Watch-page metadata for a YouTube video, read from the database only."""
+        return {
+            "video_id": media["video_id"],
+            "title": media["title"],
+            "description": media.get("description") or "",
+            "upload_date": media.get("upload_date") or "",
+            "channel_id": media.get("channel_id") or "",
+            "channel_name": media.get("channel_name") or "",
+            "channel_thumbnail_url": media.get("channel_thumbnail_url") or "",
+            "duration": media["duration"],
+            "view_count": media.get("view_count"),
+            "playback_position": progress["playback_position"],
+            "watched": bool(progress["watched"]),
+            "thumbnail_url": media.get("thumbnail_url") or "",
+            "media_type": "youtube",
+        }
+
+    @staticmethod
+    def get_video_details(video_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+        """DB-only metadata for a YouTube video in the library. Returns None for Jellyfin items and unknown IDs."""
+        with get_db() as conn:
+            cursor = conn.cursor()
+            media, _ = find_media_item(cursor, video_id)
+            if not media or media["jellyfin_item_id"] is not None:
+                return None
+            progress = UserService.progress_fields(UserService.get_progress(cursor, user_id, video_id))
+        return PlaybackService._youtube_details(media, progress)
+
+    @staticmethod
     def get_subtitle_vtt(video_id: str, subtitle_index: int) -> Optional[str]:
         with get_db() as conn:
             cursor = conn.cursor()
             media, _ = find_media_item(cursor, video_id)
-            if not media:
+            if not media or media["jellyfin_item_id"] is None:
                 return None
             item_id = media["jellyfin_item_id"]
         try:
@@ -273,7 +482,7 @@ class PlaybackService:
             """, (user_id, video_id, media_type, int(watched), now if watched else None, position_seconds, now))
             conn.commit()
 
-        if should_mark_watched and not already_watched:
+        if should_mark_watched and not already_watched and item_id:
             jellyfin.mark_played(item_id)
 
         return {
@@ -296,6 +505,8 @@ class PlaybackService:
                 return
             item_id = media["jellyfin_item_id"]
 
+        if not item_id:
+            return
         jellyfin.report_progress(item_id, int(position_seconds * 10000000))
 
     @staticmethod
@@ -317,8 +528,9 @@ class PlaybackService:
                     updated_at = excluded.updated_at
             """, (user_id, video_id, media_type, now, now))
             conn.commit()
-            
-        jellyfin.mark_played(item_id)
+
+        if item_id:
+            jellyfin.mark_played(item_id)
         return True
 
     @staticmethod
@@ -341,6 +553,7 @@ class PlaybackService:
                     updated_at = excluded.updated_at
             """, (user_id, video_id, media_type, now))
             conn.commit()
-            
-        jellyfin.mark_unplayed(item_id)
+
+        if item_id:
+            jellyfin.mark_unplayed(item_id)
         return True

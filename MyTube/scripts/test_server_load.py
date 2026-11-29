@@ -7,7 +7,7 @@ try:
     import backend.main
     print("SUCCESS: backend.main loaded cleanly!")
     print("App Title:", backend.main.app.title)
-except Exception as e:
+except Exception:
     import traceback
     print("ERROR loading backend.main:")
     traceback.print_exc()

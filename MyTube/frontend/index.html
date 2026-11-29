@@ -12,7 +12,7 @@
   <meta name="description" content="Personal YouTube Subscription Feed & Streaming Engine">
   <link rel="manifest" href="/manifest.json">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <link rel="stylesheet" href="/css/style.css?v=36">
+  <link rel="stylesheet" href="/css/style.css?v=41">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23ff0000'><path d='M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z'/></svg>">
 </head>
 <body>
@@ -23,7 +23,7 @@
       <button class="btn-icon back-nav-btn" id="header-back-btn" title="Go Back" style="display: none;">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
       </button>
-      <div class="logo-area" id="logo-btn" title="MyTube (Subscriptions)">
+      <div class="logo-area" id="logo-btn" title="MyTube (YouTube)">
         <div class="logo-icon">
           <svg viewBox="0 0 24 24"><path d="M10 15l5.19-3L10 9v6m11.56-7.83c.13.47.22 1.1.28 1.9.07.8.1 1.49.1 2.09L22 12c0 2.19-.16 3.8-.44 4.83-.25.9-.83 1.48-1.73 1.73-.47.13-1.33.22-2.65.28-1.3.07-2.49.1-3.59.1L12 19c-4.19 0-6.8-.16-7.83-.44-.9-.25-1.48-.83-1.73-1.73-.13-.47-.22-1.1-.28-1.9-.07-.8-.1-1.49-.1-2.09L2 12c0-2.19.16-3.8.44-4.83.25-.9.83-1.48 1.73-1.73.47-.13 1.33-.22 2.65-.28 1.3-.07 2.49-.1 3.59-.1L12 5c4.19 0 6.8.16 7.83.44.9.25 1.48.83 1.73 1.73z"/></svg>
         </div>
@@ -32,7 +32,7 @@
     </div>
 
     <form class="search-bar" id="search-form">
-      <input type="text" id="search-input" placeholder="Search videos or channels..." autocomplete="off">
+      <input type="text" id="search-input" placeholder="Search YouTube..." autocomplete="off">
       <button type="submit" title="Search">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
       </button>
@@ -55,9 +55,9 @@
   <div class="app-container" id="app-container">
     <!-- Sidebar / Bottom Bar on mobile -->
     <nav class="sidebar" id="app-sidebar">
-      <a class="nav-item active" id="nav-home" href="#home" aria-label="Subscriptions">
+      <a class="nav-item active" id="nav-home" href="#home" aria-label="YouTube">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
-        <span>Subscriptions</span>
+        <span>YouTube</span>
         <span class="badge" id="badge-unwatched" style="display: none;">0</span>
       </a>
       <a class="nav-item" id="nav-movies" href="#movies" aria-label="Movies">
@@ -72,91 +72,50 @@
         <svg width="22" height="22" viewBox="0 0 24 24" fill="#22C55E"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
         <span>Music</span>
       </a>
-      <a class="nav-item" id="nav-channels" href="#channels" aria-label="Channels">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12z"/></svg>
-        <span>Channels</span>
-      </a>
-      <a class="nav-item" id="nav-gone" href="#gone-soon" aria-label="Gone soon">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>
-        <span>Gone soon</span>
-      </a>
     </nav>
 
     <!-- Main View -->
     <main class="main-view" id="main-view">
 
-      <!-- 1. Browse View (Feed, Channels, Search) -->
+      <!-- 1. Browse View (Home, Channel, Playlist, Search) -->
       <div id="browse-view">
         <div class="section-header">
           <div class="section-title-group" id="section-title-group">
-            <img id="channel-header-avatar" class="channel-header-avatar" style="display: none;" alt="">
-            <h2 class="section-title" id="view-title">Subscription Feed</h2>
+            <h2 class="section-title" id="view-title">YouTube</h2>
+            <button class="btn-subscribe" id="yt-action-btn" type="button" style="display: none;">Subscribe</button>
           </div>
           <div class="filter-chips" id="filter-chips"></div>
         </div>
 
-        <section class="scraper-panel" id="scraper-panel" style="display: none;" aria-label="Channels">
-            <div class="scraper-panel-header">
-              <p class="scraper-status" id="scraper-status"></p>
-              <button type="button" class="chip active" id="scraper-add-btn">Add channel</button>
+        <div id="content-container">
+          <section class="netflix-shelf" id="yt-continue-shelf" style="display: none;">
+            <div class="shelf-header">
+              <h3 class="shelf-title">Continue Watching</h3>
             </div>
-
-            <form class="scraper-form" id="scraper-form" style="display: none;">
-              <div class="scraper-form-grid">
-                <label class="scraper-field"><span>Display name</span><input name="name" type="text" required></label>
-                <label class="scraper-field"><span>YouTube URL</span><input name="url" type="text" required></label>
-                <label class="scraper-field"><span>Download mode</span>
-                  <select name="mode"><option value="video">video</option><option value="audio">audio</option></select>
-                </label>
-                <label class="scraper-field"><span>Maximum video resolution</span>
-                  <select name="resolution">
-                    <option value="480">480</option><option value="720">720</option><option value="1080">1080</option>
-                    <option value="1440">1440</option><option value="2160">2160</option>
-                  </select>
-                </label>
-                <label class="scraper-field"><span>Audio output format</span>
-                  <select name="audio_format"><option value="m4a">m4a</option><option value="mp3">mp3</option><option value="flac">flac</option></select>
-                </label>
-                <label class="scraper-field"><span>Voice language</span>
-                  <select name="voice_language">
-                    <option value="">default</option><option value="vi">vi</option><option value="en">en</option>
-                    <option value="ja">ja</option><option value="ko">ko</option>
-                  </select>
-                </label>
-                <label class="scraper-field"><span>Subtitle language</span>
-                  <select name="subtitle_language">
-                    <option value="">none</option><option value="vi, en">vi, en</option><option value="en, vi">en, vi</option>
-                    <option value="vi">vi</option><option value="en">en</option><option value="ja">ja</option><option value="ko">ko</option>
-                  </select>
-                </label>
-                <label class="scraper-field"><span>Minimum views (0 disables)</span><input name="min_views" type="number" min="0" step="1" required></label>
-                <label class="scraper-field"><span>Title contains phrase (optional)</span><input name="title_contains" type="text"></label>
-                <label class="scraper-field"><span>Minimum duration (minutes)</span><input name="min_duration_minutes" type="number" min="0" step="1" required></label>
-                <label class="scraper-field"><span>Recent upload window (days; 0 = all)</span><input name="date_days" type="number" min="0" step="1" required></label>
-                <label class="scraper-field scraper-checkbox"><input name="enabled" type="checkbox"><span>Enabled</span></label>
-              </div>
-              <p class="scraper-form-error" id="scraper-form-error" role="alert"></p>
-              <div class="scraper-form-actions">
-                <button type="button" class="scraper-icon-btn scraper-delete-btn" id="scraper-delete-btn" aria-label="Remove channel" title="Remove channel" style="display: none;">
-                  <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
-                </button>
-                <span class="scraper-form-spacer"></span>
-                <button type="button" class="chip" id="scraper-cancel-btn">Cancel</button>
-                <button type="submit" class="chip active" id="scraper-save-btn">Add channel</button>
+            <div class="shelf-track" id="yt-continue-track"></div>
+          </section>
+          <details class="yt-filter-panel" id="yt-filter-panel" style="display: none;">
+            <summary>Home feed filter for this channel</summary>
+            <form class="yt-filter-form" id="yt-filter-form">
+              <label>Title contains
+                <input type="text" name="keyword" maxlength="200" placeholder="e.g. review|tutorial">
+              </label>
+              <label>Min length (minutes)
+                <input type="number" name="min_minutes" min="0" max="1440" step="any">
+              </label>
+              <label>Max length (minutes)
+                <input type="number" name="max_minutes" min="0" max="1440" step="any">
+              </label>
+              <label>Min views
+                <input type="number" name="min_views" min="0" step="1">
+              </label>
+              <div class="yt-filter-actions">
+                <button class="btn-subscribe" type="submit">Save filter</button>
+                <button class="btn-subscribe" type="button" id="yt-filter-clear">Clear</button>
               </div>
             </form>
-
-            <ul class="scraper-list" id="scraper-list"></ul>
-        </section>
-
-        <div class="netflix-shelf feed-continue-watching" id="feed-continue-watching" style="display: none;">
-          <div class="shelf-header">
-            <h3 class="shelf-title">Continue Watching</h3>
-          </div>
-          <div class="shelf-track" id="feed-continue-watching-track"></div>
-        </div>
-
-        <div id="content-container">
+            <p class="yt-filter-hint">Applies to this channel's videos on the YouTube home feed. Empty fields are ignored. Keywords are case-insensitive; use | for OR.</p>
+          </details>
           <div class="video-grid" id="video-grid"></div>
         </div>
 
@@ -522,10 +481,10 @@
   <script src="/js/hls.min.js"></script>
   <script src="/js/marked.umd.js"></script>
   <script src="/js/purify.min.js"></script>
-  <script src="/js/api.js?v=20"></script>
-  <script src="/js/player.js?v=22"></script>
-  <script src="/js/music-player.js?v=10"></script>
-  <script src="/js/app.js?v=37"></script>
+  <script src="/js/api.js?v=26"></script>
+  <script src="/js/player.js?v=23"></script>
+  <script src="/js/music-player.js?v=12"></script>
+  <script src="/js/app.js?v=47"></script>
   <script>
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').catch(console.warn);

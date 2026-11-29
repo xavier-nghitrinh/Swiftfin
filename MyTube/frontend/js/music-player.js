@@ -41,8 +41,7 @@ const MusicPlayer = {
     this.audio.addEventListener('loadedmetadata', () => this.refreshProgress());
     this.audio.addEventListener('error', () => {
       if (!this.audio.getAttribute('src')) return;
-      App.showToast('Could not play this track');
-      this.updatePlayUi();
+      this.skipUnplayable();
     });
 
     document.addEventListener('visibilitychange', () => {
@@ -148,6 +147,7 @@ const MusicPlayer = {
   stop() {
     if (!this.audio) return;
     this.requestPause();
+    this.destroyHls();
     this.audio.removeAttribute('src');
     this.audio.load();
     this.queue = [];
@@ -233,7 +233,7 @@ const MusicPlayer = {
     const track = this.current();
     if (!track) return;
     this.countedPlay = false;
-    this.audio.src = track.stream_url;
+    this.attachSource(track.stream_url);
     this.audio.currentTime = 0;
 
     document.getElementById('music-mini').style.display = 'flex';
@@ -247,6 +247,40 @@ const MusicPlayer = {
     } else {
       this.updatePlayUi();
     }
+  },
+
+  attachSource(url) {
+    this.destroyHls();
+    const needsHlsJs = url.includes('.m3u8')
+      && window.Hls && window.Hls.isSupported()
+      && !this.audio.canPlayType('application/vnd.apple.mpegurl');
+    if (!needsHlsJs) {
+      this.audio.src = url;
+      return;
+    }
+    const hls = new window.Hls();
+    this.hls = hls;
+    hls.loadSource(url);
+    hls.attachMedia(this.audio);
+    hls.on(window.Hls.Events.ERROR, (event, data) => {
+      if (!data.fatal) return;
+      this.skipUnplayable();
+    });
+  },
+
+  skipUnplayable() {
+    App.showToast('Could not play this track');
+    if (this.index + 1 < this.queue.length) {
+      this.next();
+      return;
+    }
+    this.updatePlayUi();
+  },
+
+  destroyHls() {
+    if (!this.hls) return;
+    this.hls.destroy();
+    this.hls = null;
   },
 
   onPlayError(err) {
