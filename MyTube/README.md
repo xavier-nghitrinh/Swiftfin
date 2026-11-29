@@ -22,6 +22,8 @@ For Jellyfin credentials, user/library IDs, and migration steps, see [JELLYFIN_S
    - Mixed chronologically by original YouTube upload date (`upload_date DESC`).
    - Auto-hides watched videos from feed once remaining playback time is **< 30 seconds**.
    - Filter chips: `Unwatched` vs `All Videos`.
+   - **Continue Watching:** the 10 most recently watched YouTube videos that are started but not yet marked watched (`/api/home/continue-watching`).
+   - **Channel filter:** set on a channel page, per user and per channel, and applied to that channel's videos on the Home feed. Options: video name contains keywords (case-insensitive, `|` means OR), min and max length in minutes, and min view count. Stored via `GET`/`PUT /api/yt/channels/{channel_id}/filter`.
 
 2. **YouTube Search, Channels and Playlists:**
    - Search YouTube for videos, channels and playlists from the YouTube tab.
@@ -123,7 +125,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/admin/scan
 ```
 
 ### 4. YouTube Streaming (`/api/yt`)
-MyTube searches, browses and streams YouTube itself through `backend/youtube/`. It replaces the separate `mytube_live` POC service, which is being retired (its code stays in `mytube_live/` until the port is fully verified).
+MyTube searches, browses and streams YouTube itself through `backend/youtube/`. It replaces the former separate `mytube_live` POC service, which is no longer deployed.
 
 - Search and browse: `GET /api/yt/search?q=&sort=`, `GET /api/yt/search/channels?q=`, `GET /api/yt/channel?ref=&sort=`, `GET /api/yt/channel/search?ref=&q=`, `GET /api/yt/channel/playlists?ref=`, `GET /api/yt/playlist/{playlist_id}`, `GET /api/yt/related/{video_id}`, `GET /api/yt/video/{video_id}`, `GET /api/yt/video/{video_id}/subtitle`.
 - HLS: `GET /api/yt/hls/{video_id}/master.m3u8` (video), `GET /api/yt/hls/{video_id}/audio.m3u8` (audio only), plus the track playlists and segments under `/tracks/`.
@@ -136,4 +138,4 @@ Subscribed channels and playlists are refreshed into `yt_channels`, `yt_playlist
 .\.venv\Scripts\python.exe -m youtube_metadata_extractor --once
 ```
 
-Cookies for age-restricted or bot-checked videos are read from the `MYTUBE_LIVE_COOKIES` env var (same as the POC).
+Cookies for age-restricted or bot-checked videos are read from the `MYTUBE_LIVE_COOKIES` env var (name kept from the former POC; read by `backend/youtube/live.py`).

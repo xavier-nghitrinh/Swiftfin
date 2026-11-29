@@ -67,7 +67,8 @@ def _needs_detail(conn, video_id: str) -> bool:
     return row is None or row["upload_date"] is None
 
 
-def _store_entry(conn, entry: dict, budget: _DetailBudget, now: str, channel_hint: tuple[str, str] | None = None) -> str | None:
+# yt-dlp calls run in _prepare_entry, before any INSERT, so the SQLite write lock is never held during network I/O.
+def _prepare_entry(conn, entry: dict, budget: _DetailBudget, now: str, channel_hint: tuple[str, str] | None = None) -> tuple | None:
     card = live._flat_card(entry)
     if card is None:
         return None
@@ -90,6 +91,22 @@ def _store_entry(conn, entry: dict, budget: _DetailBudget, now: str, channel_hin
         return None
 
     channel_id, channel_name = channel_hint or (None, None)
+    return (
+        video_id,
+        card.get("channel_id") or channel_id,
+        card.get("channel") or channel_name,
+        card.get("title") or meta.get("title"),
+        meta.get("description") or "",
+        meta.get("upload_date"),
+        meta.get("duration") or 0,
+        card["thumbnail"],
+        meta.get("view_count"),
+        now,
+        now,
+    )
+
+
+def _write_entry(conn, values: tuple) -> str:
     conn.execute("""
         INSERT INTO yt_videos (video_id, channel_id, channel_name, title, description, upload_date, duration,
                                thumbnail_url, view_count, last_seen_at, created_at)
@@ -104,25 +121,22 @@ def _store_entry(conn, entry: dict, budget: _DetailBudget, now: str, channel_hin
             thumbnail_url = COALESCE(excluded.thumbnail_url, yt_videos.thumbnail_url),
             view_count = COALESCE(excluded.view_count, yt_videos.view_count),
             last_seen_at = excluded.last_seen_at
-    """, (
-        video_id,
-        card.get("channel_id") or channel_id,
-        card.get("channel") or channel_name,
-        card.get("title") or meta.get("title"),
-        meta.get("description") or "",
-        meta.get("upload_date"),
-        meta.get("duration") or 0,
-        card["thumbnail"],
-        meta.get("view_count"),
-        now,
-        now,
-    ))
-    return video_id
+    """, values)
+    return values[0]
 
 
 def _sync_channel(conn, channel_id: str, videos_limit: int, budget: _DetailBudget, now: str) -> int:
     info = live._extract(f"{live._channel_base(channel_id)}/videos", extract_flat=True, playlistend=videos_limit)
     name = info.get("channel") or info.get("uploader")
+    rows = [
+        values
+        for values in (
+            _prepare_entry(conn, entry or {}, budget, now, (channel_id, name or channel_id))
+            for entry in info.get("entries") or []
+        )
+        if values
+    ]
+
     conn.execute("""
         INSERT INTO yt_channels (channel_id, name, url, created_at, last_synced_at)
         VALUES (?, ?, ?, ?, ?)
@@ -130,17 +144,22 @@ def _sync_channel(conn, channel_id: str, videos_limit: int, budget: _DetailBudge
             name = COALESCE(NULLIF(excluded.name, excluded.channel_id), yt_channels.name),
             last_synced_at = excluded.last_synced_at
     """, (channel_id, name or channel_id, f"https://www.youtube.com/channel/{channel_id}", now, now))
-
-    stored = 0
-    for entry in info.get("entries") or []:
-        if _store_entry(conn, entry or {}, budget, now, (channel_id, name or channel_id)):
-            stored += 1
-    return stored
+    for values in rows:
+        _write_entry(conn, values)
+    return len(rows)
 
 
 def _sync_playlist(conn, playlist_id: str, items_limit: int, budget: _DetailBudget, now: str) -> int:
     info = live._extract(live.playlist_url(playlist_id), extract_flat=True, playlistend=items_limit)
     thumbnails = info.get("thumbnails") or []
+    rows = []
+    seen = set()
+    for entry in info.get("entries") or []:
+        values = _prepare_entry(conn, entry or {}, budget, now)
+        if values and values[0] not in seen:
+            seen.add(values[0])
+            rows.append(values)
+
     conn.execute("""
         INSERT INTO yt_playlists (playlist_id, title, channel_name, url, thumbnail_url, video_count, last_synced_at, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -161,18 +180,15 @@ def _sync_playlist(conn, playlist_id: str, items_limit: int, budget: _DetailBudg
         now,
     ))
 
-    video_ids = []
-    for entry in info.get("entries") or []:
-        video_id = _store_entry(conn, entry or {}, budget, now)
-        if video_id and video_id not in video_ids:
-            video_ids.append(video_id)
+    for values in rows:
+        _write_entry(conn, values)
 
     conn.execute("DELETE FROM yt_playlist_items WHERE playlist_id = ?", (playlist_id,))
     conn.executemany(
         "INSERT INTO yt_playlist_items (playlist_id, video_id, position) VALUES (?, ?, ?)",
-        [(playlist_id, video_id, position) for position, video_id in enumerate(video_ids)],
+        [(playlist_id, values[0], position) for position, values in enumerate(rows)],
     )
-    return len(video_ids)
+    return len(rows)
 
 
 def run_once(channel_videos: int, playlist_items: int, detail_fetches: int) -> dict:

@@ -297,11 +297,14 @@ def test_extractor_skips_untitled_unavailable_entries(temp_db):
     available = {"id": "a1b2c3d4e5f", "title": "Real title", "duration": 60, "channel": "Alpha"}
 
     with get_db() as conn:
-        stored = [extractor._store_entry(conn, entry, extractor._DetailBudget(0), now) for entry in (removed, available)]
+        prepared = [extractor._prepare_entry(conn, entry, extractor._DetailBudget(0), now) for entry in (removed, available)]
+        for values in prepared:
+            if values:
+                extractor._write_entry(conn, values)
         conn.commit()
         rows = conn.execute("SELECT video_id, title FROM yt_videos ORDER BY video_id").fetchall()
 
-    assert stored == [None, "a1b2c3d4e5f"]
+    assert [values and values[0] for values in prepared] == [None, "a1b2c3d4e5f"]
     assert [(r["video_id"], r["title"]) for r in rows] == [("a1b2c3d4e5f", "Real title")]
 
 def test_channel_search_reads_channel_renderers_and_skips_invalid_ids():
