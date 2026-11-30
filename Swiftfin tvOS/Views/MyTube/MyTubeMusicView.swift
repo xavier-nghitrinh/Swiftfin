@@ -11,6 +11,8 @@
 import SwiftUI
 import UIKit
 
+// MARK: - Source
+
 /// A group of songs that can be opened and played as a whole.
 enum MyTubeMusicSource: Hashable {
 
@@ -775,6 +777,8 @@ private struct MyTubeNowPlayingOverlay: View {
     private var hasFocus: Bool
 
     var body: some View {
+        GeometryReader { geometry in
+            let unit = geometry.size.height / 9
 
             VStack(spacing: 0) {
                 Color.clear
