@@ -209,8 +209,8 @@
                     <button class="btn-icon" id="player-speed-btn" title="Playback Speed">
                       <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.28-10.43zM10.59 15.41a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z"/></svg>
                     </button>
-                    <!-- Shadow boost button (lifts dark detail in bright surroundings) -->
-                    <button class="btn-icon" id="player-shadow-btn" title="Shadow Boost (dark details)">
+                    <!-- Brightness button: -3..-1 darkens bright scenes, +1..+3 lifts dark detail -->
+                    <button class="btn-icon" id="player-shadow-btn" title="Brightness (-3 to +3)">
                       <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 15.31L23.31 12 20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69zM12 18V6c3.31 0 6 2.69 6 6s-2.69 6-6 6z"/></svg>
                     </button>
                     <!-- External Display / AirPlay / Cast button (auto-shown when available) -->
@@ -237,10 +237,13 @@
                 <div class="menu-item" data-speed="2.0">2.0x</div>
               </div>
               <div class="dropdown-menu" id="shadow-menu">
-                <div class="menu-item selected" data-level="off">Off</div>
-                <div class="menu-item" data-level="low">Low</div>
-                <div class="menu-item" data-level="medium">Medium</div>
-                <div class="menu-item" data-level="high">High</div>
+                <div class="menu-item" data-level="3">+3 Brighter darks</div>
+                <div class="menu-item" data-level="2">+2 Brighter darks</div>
+                <div class="menu-item" data-level="1">+1 Brighter darks</div>
+                <div class="menu-item selected" data-level="0">0 Normal</div>
+                <div class="menu-item" data-level="-1">-1 Dimmer</div>
+                <div class="menu-item" data-level="-2">-2 Dimmer</div>
+                <div class="menu-item" data-level="-3">-3 Dimmer</div>
               </div>
             </div>
           </div>
@@ -509,7 +512,7 @@
   <script src="/js/marked.umd.js"></script>
   <script src="/js/purify.min.js"></script>
   <script src="/js/api.js?v=29"></script>
-  <script src="/js/player.js?v=24"></script>
+  <script src="/js/player.js?v=25"></script>
   <script src="/js/music-player.js?v=12"></script>
   <script src="/js/voice-input.js?v=1"></script>
   <script src="/js/app.js?v=51"></script>

@@ -6,7 +6,7 @@
  *  - Multiple audio streams selector with real language names from .info.json
  *  - Custom WebVTT subtitle parser & single clean overlay renderer (no double subtitles)
  *  - Playback speed & Hold-to-speed x1.8 with badge
- *  - Shadow boost (SVG gamma filter) to reveal dark detail in bright surroundings
+ *  - Brightness control (-3..+3): negative dims bright scenes, positive lifts dark detail (SVG gamma/gain filter)
  *  - Unified touch tap behavior on Android & iPhone (tap to show/hide controls, center button to play/pause)
  *  - Background playback on lockscreen (MediaSession API)
  *  - Auto-mark watched sync (< 30s remaining)
@@ -58,9 +58,17 @@ const Player = {
   subtitleOffset: 0,
   subtitleFontScale: 1.2,
   basePlaybackRate: 1.0,
-  shadowBoostExponents: { off: 1, low: 0.8, medium: 0.65, high: 0.5 },
-  shadowBoostLevel: 'off',
-  shadowBoostStorageKey: 'mytube.player.shadowBoost',
+  shadowBoostLevels: {
+    '-3': { exponent: 1, gain: 0.6 },
+    '-2': { exponent: 1, gain: 0.75 },
+    '-1': { exponent: 1, gain: 0.875 },
+    '0': { exponent: 1, gain: 1 },
+    '1': { exponent: 0.8, gain: 1 },
+    '2': { exponent: 0.65, gain: 1 },
+    '3': { exponent: 0.5, gain: 1 },
+  },
+  shadowBoostLevel: '0',
+  shadowBoostStorageKey: 'mytube.player.brightness',
   shadowGl: null,
   isHoldingSpeed: false,
   justFinishedHold: false,
@@ -125,9 +133,9 @@ const Player = {
     this.miniPlayIcon = document.getElementById('video-mini-play-icon');
     this.miniCloseBtn = document.getElementById('video-mini-close');
 
-    let savedShadowBoost = null;
-    try { savedShadowBoost = localStorage.getItem(this.shadowBoostStorageKey); } catch (e) {}
-    this.setShadowBoost(savedShadowBoost, false);
+    let savedBrightness = null;
+    try { savedBrightness = localStorage.getItem(this.shadowBoostStorageKey); } catch (e) {}
+    this.setShadowBoost(savedBrightness, false);
 
     this.applySubtitleFontScale();
     this.bindEvents();
@@ -1460,25 +1468,31 @@ const Player = {
     });
   },
 
+  // Level -3..+3: negative values reduce brightness (gain), positive values lift dark detail (gamma).
   setShadowBoost(level, persist = true) {
-    const resolved = Object.prototype.hasOwnProperty.call(this.shadowBoostExponents, level) ? level : 'off';
-    const exponent = this.shadowBoostExponents[resolved];
+    const key = String(level);
+    const resolved = Object.prototype.hasOwnProperty.call(this.shadowBoostLevels, key) ? key : '0';
+    const { exponent, gain } = this.shadowBoostLevels[resolved];
+    const isNeutral = resolved === '0';
     this.shadowBoostLevel = resolved;
     const filter = document.getElementById('shadow-boost-filter');
     if (filter) {
-      filter.querySelectorAll('feFuncR, feFuncG, feFuncB').forEach((fn) => fn.setAttribute('exponent', String(exponent)));
+      filter.querySelectorAll('feFuncR, feFuncG, feFuncB').forEach((fn) => {
+        fn.setAttribute('exponent', String(exponent));
+        fn.setAttribute('amplitude', String(gain));
+      });
     }
-    // iOS Safari ignores CSS/SVG filters on <video>, so the boost is drawn through a WebGL canvas there
-    const useCanvas = resolved !== 'off' && this.isIOSDevice();
+    // iOS Safari ignores CSS/SVG filters on <video>, so the adjustment is drawn through a WebGL canvas there
+    const useCanvas = !isNeutral && this.isIOSDevice();
     if (this.video) {
-      this.video.style.filter = (resolved === 'off' || useCanvas) ? '' : 'url(#shadow-boost-filter)';
+      this.video.style.filter = (isNeutral || useCanvas) ? '' : 'url(#shadow-boost-filter)';
     }
     if (useCanvas) {
-      this.startShadowCanvas(exponent);
+      this.startShadowCanvas(exponent, gain);
     } else {
       this.stopShadowCanvas();
     }
-    if (this.shadowBtn) this.shadowBtn.classList.toggle('active', resolved !== 'off');
+    if (this.shadowBtn) this.shadowBtn.classList.toggle('active', !isNeutral);
     if (this.shadowMenu) {
       this.shadowMenu.querySelectorAll('.menu-item').forEach((item) => {
         item.classList.toggle('selected', item.dataset.level === resolved);
@@ -1488,6 +1502,7 @@ const Player = {
       try { localStorage.setItem(this.shadowBoostStorageKey, resolved); } catch (e) {}
     }
   },
+
 
   createShadowGl() {
     const canvas = document.createElement('canvas');
@@ -1508,10 +1523,11 @@ const Player = {
       precision highp float;
       uniform sampler2D u_frame;
       uniform float u_exponent;
+      uniform float u_gain;
       uniform float u_saturation;
       varying vec2 v_uv;
       void main() {
-        vec3 c = pow(texture2D(u_frame, v_uv).rgb, vec3(u_exponent));
+        vec3 c = pow(texture2D(u_frame, v_uv).rgb, vec3(u_exponent)) * u_gain;
         float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
         gl_FragColor = vec4(clamp(mix(vec3(luma), c, u_saturation), 0.0, 1.0), 1.0);
       }`;
@@ -1552,7 +1568,9 @@ const Player = {
       gl,
       texture,
       exponentLoc: gl.getUniformLocation(program, 'u_exponent'),
+      gainLoc: gl.getUniformLocation(program, 'u_gain'),
       exponent: 1,
+      gain: 1,
       active: false,
       rafId: 0,
     };
@@ -1566,10 +1584,11 @@ const Player = {
     return true;
   },
 
-  startShadowCanvas(exponent) {
+  startShadowCanvas(exponent, gain) {
     if (!this.shadowGl && !this.createShadowGl()) return;
     const s = this.shadowGl;
     s.exponent = exponent;
+    s.gain = gain;
     s.active = true;
     s.canvas.classList.add('active');
     if (!s.rafId) this.shadowTick();
@@ -1599,6 +1618,7 @@ const Player = {
         s.gl.bindTexture(s.gl.TEXTURE_2D, s.texture);
         s.gl.texImage2D(s.gl.TEXTURE_2D, 0, s.gl.RGBA, s.gl.RGBA, s.gl.UNSIGNED_BYTE, v);
         s.gl.uniform1f(s.exponentLoc, s.exponent);
+        s.gl.uniform1f(s.gainLoc, s.gain);
         s.gl.drawArrays(s.gl.TRIANGLE_STRIP, 0, 4);
       } catch (err) {
         // e.g. DRM or cross-origin video that WebGL cannot read; play without the boost

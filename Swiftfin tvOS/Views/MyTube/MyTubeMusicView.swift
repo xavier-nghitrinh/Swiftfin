@@ -9,8 +9,7 @@
 // swiftlint:disable hard_coded_display_string
 
 import SwiftUI
-
-// MARK: - Source
+import UIKit
 
 /// A group of songs that can be opened and played as a whole.
 enum MyTubeMusicSource: Hashable {
@@ -772,9 +771,10 @@ private struct MyTubeNowPlayingOverlay: View {
     @StateObject
     private var palette = MyTubeThumbnailPalette()
 
+    @FocusState
+    private var hasFocus: Bool
+
     var body: some View {
-        GeometryReader { geometry in
-            let unit = geometry.size.height / 9
 
             VStack(spacing: 0) {
                 Color.clear
@@ -806,9 +806,18 @@ private struct MyTubeNowPlayingOverlay: View {
             }
             .ignoresSafeArea()
         }
-        // Holds focus so that Menu reaches the exit handler and nothing underneath can be selected.
+        // Takes focus when shown, so Menu is handled here rather than by the navigation stack or tab bar.
         .focusable()
+        .focused($hasFocus)
         .focusEffectDisabled()
+        .onAppear {
+            hasFocus = true
+            // Stops tvOS starting the screensaver while lyrics and the waveform are on screen.
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
         .onExitCommand {
             player.isNowPlayingVisible = false
         }
