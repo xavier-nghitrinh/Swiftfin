@@ -71,6 +71,7 @@ enum MyTubeMusicSource: Hashable {
 
 private enum MyTubeMusicTab: String, CaseIterable, Identifiable {
 
+    case recent
     case artists
     case collections
     case playlists
@@ -81,6 +82,7 @@ private enum MyTubeMusicTab: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .recent: return "Recently Played"
         case .artists: return "Artists"
         case .collections: return "Collections"
         case .playlists: return "Playlists"
@@ -101,10 +103,13 @@ struct MyTubeMusicView: View {
     private var player = MyTubeMusicPlayer.shared
 
     @State
-    private var tab: MyTubeMusicTab = .artists
+    private var tab: MyTubeMusicTab = .recent
 
     @State
     private var searchText = ""
+
+    @State
+    private var recent: [MyTubeMusicTrack] = []
 
     @State
     private var artists: [MyTubeMusicGroup] = []
@@ -168,33 +173,27 @@ struct MyTubeMusicView: View {
     // MARK: Header
 
     private var header: some View {
-        HStack(alignment: .center, spacing: 20) {
-            Text("Music")
-                .font(.title2)
-                .fontWeight(.bold)
+        HStack(alignment: .center, spacing: 10) {
+            ForEach(MyTubeMusicTab.allCases) { item in
+                let isSelected = !isSearching && item == tab
 
-            HStack(spacing: 12) {
-                ForEach(MyTubeMusicTab.allCases) { item in
-                    let isSelected = !isSearching && item == tab
-
-                    Button {
-                        searchText = ""
-                        tab = item
-                    } label: {
-                        Text(item.title)
-                            .font(.callout)
-                            .fontWeight(isSelected ? .bold : .regular)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(isSelected ? Color.red : Color(white: 0.25))
+                Button {
+                    searchText = ""
+                    tab = item
+                } label: {
+                    Text(item.title)
+                        .font(.caption)
+                        .fontWeight(isSelected ? .bold : .regular)
+                        .lineLimit(1)
                 }
+                .buttonStyle(MyTubeCompactButtonStyle(isSelected: isSelected))
             }
 
-            Spacer()
+            MyTubeMusicTransportButtons()
 
-            MyTubeSearchButton(text: $searchText, prompt: "Search songs")
+            Spacer(minLength: 0)
+
+            MyTubeSearchButton(text: $searchText, prompt: "Search songs", iconOnly: true)
         }
         .padding(.horizontal, 50)
         .padding(.top, 20)
@@ -208,6 +207,12 @@ struct MyTubeMusicView: View {
             trackSection(title: "Results for \"\(query)\"", tracks: searchResults, emptyMessage: "No songs match your search.")
         } else {
             switch tab {
+            case .recent:
+                trackSection(
+                    title: "Recently Played",
+                    tracks: recent,
+                    emptyMessage: "Nothing played yet. Songs you play will show up here."
+                )
             case .artists:
                 groupGrid(artists, emptyMessage: "No artists yet.") { .artist($0) }
             case .collections:
@@ -346,13 +351,18 @@ struct MyTubeMusicView: View {
 
     private func load() async {
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            if !Task.isCancelled {
+                isLoading = false
+            }
+        }
 
         do {
             if isSearching {
                 searchResults = try await MyTubeClient.shared.getMusicTracks(query: query)
             } else {
                 switch tab {
+                case .recent: recent = try await MyTubeClient.shared.getMusicRecentlyPlayed()
                 case .artists: artists = try await MyTubeClient.shared.getMusicArtists()
                 case .collections: collections = try await MyTubeClient.shared.getMusicCollections()
                 case .playlists: playlists = try await MyTubeClient.shared.getMusicPlaylists()
@@ -395,14 +405,17 @@ struct MyTubeMusicDetailView: View {
 
                     VStack(alignment: .leading, spacing: 16) {
                         Text(source.title)
-                            .font(.largeTitle.bold())
+                            .font(.title2.bold())
                             .lineLimit(2)
 
                         Text("\(tracks.isEmpty ? source.trackCount : tracks.count) songs")
                             .font(.callout)
                             .foregroundStyle(.secondary)
 
-                        MyTubeMusicPlayButtons(tracks: tracks)
+                        HStack(spacing: 16) {
+                            MyTubeMusicPlayButtons(tracks: tracks)
+                            MyTubeMusicTransportButtons()
+                        }
                     }
 
                     Spacer()
@@ -563,16 +576,11 @@ private struct MyTubeMusicTrackList: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title)
-                        .font(.callout)
-                        .fontWeight(.semibold)
-                        .lineLimit(1)
+                    MyTubeMarqueeText(text: track.title, font: .footnote.weight(.semibold), isScrolling: isFocused)
 
                     if let artist = track.artist {
-                        Text(artist)
-                            .font(.caption)
+                        MyTubeMarqueeText(text: artist, font: .caption2, isScrolling: isFocused)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
                     }
                 }
 
@@ -580,10 +588,11 @@ private struct MyTubeMusicTrackList: View {
 
                 if player.currentTrack?.id == track.id {
                     Image(systemName: player.isPlaying ? "speaker.wave.2.fill" : "speaker.fill")
+                        .font(.footnote)
                         .foregroundStyle(.red)
                 } else if let duration = durationText(track.duration) {
                     Text(duration)
-                        .font(.caption)
+                        .font(.caption2)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
@@ -632,58 +641,355 @@ private struct MyTubeMiniPlayerModifier: ViewModifier {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(track.title)
-                    .font(.callout)
+                    .font(.footnote)
                     .fontWeight(.semibold)
                     .lineLimit(1)
 
                 if let playerError = player.errorMessage {
                     Text(playerError)
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundStyle(.red)
                         .lineLimit(2)
                 } else if let artist = track.artist {
                     Text(artist)
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
+            .frame(width: 420, alignment: .leading)
 
-            Spacer()
-
-            Button {
-                player.previous()
-            } label: {
-                Image(systemName: "backward.fill")
-            }
-
-            Button {
-                player.togglePlayback()
-            } label: {
-                Image(systemName: playPauseSymbol)
-            }
-
-            Button {
-                player.next()
-            } label: {
-                Image(systemName: "forward.fill")
-            }
-
-            Button {
-                player.stop()
-            } label: {
-                Image(systemName: "xmark")
-            }
+            MyTubeMusicProgressBar(clock: player.clock)
         }
         .padding(.horizontal, 50)
         .padding(.vertical, 14)
         .background(.regularMaterial)
     }
+}
+
+/// Elapsed time, a progress bar, and the track length.
+private struct MyTubeMusicProgressBar: View {
+
+    @ObservedObject
+    var clock: MyTubeMusicClock
+
+    private func text(_ seconds: Double) -> String {
+        let total = Int(max(seconds, 0))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Text(text(clock.time))
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.25))
+
+                    Capsule()
+                        .fill(Color.red)
+                        .frame(width: geometry.size.width * clock.fraction)
+                }
+            }
+            .frame(height: 8)
+
+            Text(text(clock.duration))
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Previous, Play/Pause, Next, and Lyrics for the header of a music screen. Nothing shows until a song is playing.
+private struct MyTubeMusicTransportButtons: View {
+
+    @ObservedObject
+    private var player = MyTubeMusicPlayer.shared
+
+    @State
+    private var isShowingLyrics = false
 
     /// After a failed track, the play button retries that track.
     private var playPauseSymbol: String {
         if player.errorMessage != nil { return "arrow.clockwise" }
         return player.isPlaying ? "pause.fill" : "play.fill"
+    }
+
+    var body: some View {
+        if player.currentTrack != nil {
+            HStack(spacing: 10) {
+                iconButton("backward.fill") {
+                    player.previous()
+                }
+
+                iconButton(playPauseSymbol) {
+                    player.togglePlayback()
+                }
+
+                iconButton("forward.fill") {
+                    player.next()
+                }
+
+                iconButton("textformat") {
+                    isShowingLyrics = true
+                }
+            }
+            .padding(.leading, 14)
+            .fullScreenCover(isPresented: $isShowingLyrics) {
+                MyTubeLyricsView()
+            }
+        }
+    }
+
+    private func iconButton(_ systemName: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.caption)
+        }
+        .buttonStyle(MyTubeCompactButtonStyle())
+    }
+}
+
+/// Scrolling lyrics for the current song. Menu closes it.
+private struct MyTubeLyricsView: View {
+
+    @ObservedObject
+    private var player = MyTubeMusicPlayer.shared
+
+    @State
+    private var lyrics: MyTubeLyrics?
+
+    @State
+    private var isLoading = true
+
+    @State
+    private var errorMessage: String?
+
+    var body: some View {
+        VStack(spacing: 24) {
+            if let track = player.currentTrack {
+                VStack(spacing: 6) {
+                    Text(track.title)
+                        .font(.title3)
+                        .fontWeight(.bold)
+                        .lineLimit(1)
+
+                    if let artist = track.artist {
+                        Text(artist)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            content
+                .frame(maxWidth: 1100, maxHeight: .infinity)
+        }
+        .padding(.vertical, 60)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: player.currentTrack?.id) {
+            await load()
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if isLoading {
+            ProgressView()
+        } else if let errorMessage {
+            message(errorMessage)
+        } else {
+            switch lyrics {
+            case let .synced(lines):
+                MyTubeSyncedLyrics(lines: lines, clock: player.clock)
+            case let .plain(text):
+                ScrollView {
+                    // Each paragraph can take focus, which lets the remote scroll the text.
+                    VStack(spacing: 28) {
+                        ForEach(Array(paragraphs(text).enumerated()), id: \.offset) { _, paragraph in
+                            Text(paragraph)
+                                .font(.callout)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity)
+                                .focusable()
+                        }
+                    }
+                }
+            case .instrumental:
+                message("Instrumental")
+            case nil:
+                message("No lyrics found for this song.")
+            }
+        }
+    }
+
+    private func message(_ text: String) -> some View {
+        Text(text)
+            .font(.title3)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+    }
+
+    private func paragraphs(_ text: String) -> [String] {
+        text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private func load() async {
+        guard let track = player.currentTrack else { return }
+
+        isLoading = true
+        errorMessage = nil
+        lyrics = nil
+
+        do {
+            let result = try await MyTubeLyricsLoader.shared.lyrics(for: track)
+            guard !Task.isCancelled else { return }
+            lyrics = result
+        } catch {
+            guard !Task.isCancelled else { return }
+            errorMessage = "Couldn't load lyrics. Try again later."
+        }
+
+        isLoading = false
+    }
+}
+
+/// Lines that scroll by themselves, keeping the one being sung in the middle and highlighted.
+private struct MyTubeSyncedLyrics: View {
+
+    let lines: [MyTubeLyricLine]
+
+    @ObservedObject
+    var clock: MyTubeMusicClock
+
+    private var activeIndex: Int? {
+        lines.lastIndex { $0.time <= clock.time }
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 22) {
+                    ForEach(lines) { line in
+                        Text(line.text.isEmpty ? " " : line.text)
+                            .font(line.id == activeIndex ? Font.title3.weight(.bold) : Font.callout)
+                            .foregroundStyle(line.id == activeIndex ? Color.white : Color.white.opacity(0.4))
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                            .id(line.id)
+                    }
+                }
+                .padding(.vertical, 200)
+                .animation(.easeInOut(duration: 0.25), value: activeIndex)
+            }
+            .onChange(of: activeIndex, initial: true) { _, index in
+                guard let index else { return }
+                withAnimation(.easeInOut(duration: 0.5)) {
+                    proxy.scrollTo(index, anchor: .center)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Marquee
+
+private struct MyTubeTextWidthKey: PreferenceKey {
+
+    static var defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct MyTubeContainerWidthKey: PreferenceKey {
+
+    static var defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// One line of text that ends in "…" when it doesn't fit, and scrolls back and forth to show all of it while `isScrolling`.
+private struct MyTubeMarqueeText: View {
+
+    let text: String
+    let font: Font
+    let isScrolling: Bool
+
+    @State
+    private var textWidth: CGFloat = 0
+
+    @State
+    private var containerWidth: CGFloat = 0
+
+    private var overflow: CGFloat {
+        max(textWidth - containerWidth, 0)
+    }
+
+    var body: some View {
+        Text(text)
+            .font(font)
+            .lineLimit(1)
+            .opacity(isScrolling && overflow > 1 ? 0 : 1)
+            .background(
+                GeometryReader { geometry in
+                    Color.clear.preference(key: MyTubeContainerWidthKey.self, value: geometry.size.width)
+                }
+            )
+            .background(
+                Text(text)
+                    .font(font)
+                    .fixedSize()
+                    .opacity(0)
+                    .background(
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: MyTubeTextWidthKey.self, value: geometry.size.width)
+                        }
+                    )
+            )
+            .onPreferenceChange(MyTubeContainerWidthKey.self) { containerWidth = $0 }
+            .onPreferenceChange(MyTubeTextWidthKey.self) { textWidth = $0 }
+            .overlay(alignment: .leading) {
+                if isScrolling, overflow > 1 {
+                    MyTubeMarqueeScroller(text: text, font: font, distance: overflow + 12)
+                }
+            }
+            .clipped()
+    }
+}
+
+private struct MyTubeMarqueeScroller: View {
+
+    let text: String
+    let font: Font
+    let distance: CGFloat
+
+    @State
+    private var offset: CGFloat = 0
+
+    var body: some View {
+        Text(text)
+            .font(font)
+            .fixedSize()
+            .offset(x: offset)
+            .onAppear {
+                withAnimation(.linear(duration: Double(distance) / 40).delay(0.8).repeatForever(autoreverses: true)) {
+                    offset = -distance
+                }
+            }
     }
 }
 

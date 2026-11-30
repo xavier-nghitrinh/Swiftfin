@@ -79,6 +79,7 @@ struct MyTubeShowsView: View {
             badgeTint: .purple.opacity(0.7),
             title: show.title,
             placeholderSystemName: "tv",
+            posterPath: show.posterUrl,
             backdropPath: show.backdropUrl ?? show.posterUrl,
             rating: show.communityRating.flatMap { $0 > 0 ? $0 : nil },
             metadata: [show.startYear.map(String.init)].compactMap { $0 },

@@ -103,6 +103,7 @@ struct MyTubeMoviesView: View {
             badgeTint: .red.opacity(0.7),
             title: movie.title,
             placeholderSystemName: "film",
+            posterPath: movie.posterUrl,
             backdropPath: movie.backdropUrl ?? movie.posterUrl,
             rating: movie.communityRating.flatMap { $0 > 0 ? $0 : nil },
             metadata: [movie.releaseYear.map(String.init), MyTubeFormat.duration(movie.duration)].compactMap { $0 },

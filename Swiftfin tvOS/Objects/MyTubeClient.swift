@@ -291,6 +291,13 @@ final class MyTubeClient {
         return response.tracks
     }
 
+    func getMusicRecentlyPlayed() async throws -> [MyTubeMusicTrack] {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("music").appendingPathComponent("home")
+        let response: MyTubeMusicHomeResponse = try await fetch(url)
+        return response.recentlyPlayed
+    }
+
     func getMusicPlaylists() async throws -> [MyTubeMusicPlaylist] {
         let base = try baseURL()
         let url = base.appendingPathComponent("music").appendingPathComponent("playlists")

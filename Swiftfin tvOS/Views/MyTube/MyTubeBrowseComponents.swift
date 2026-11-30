@@ -12,6 +12,40 @@ import FactoryKit
 import JellyfinAPI
 import SwiftUI
 
+// MARK: - Compact buttons
+
+/// A small pill button for crowded headers. Red when selected, white while focused.
+struct MyTubeCompactButtonStyle: ButtonStyle {
+
+    var isSelected = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        StyledLabel(configuration: configuration, isSelected: isSelected)
+    }
+
+    private struct StyledLabel: View {
+
+        let configuration: ButtonStyleConfiguration
+        let isSelected: Bool
+
+        @Environment(\.isFocused)
+        private var isFocused
+
+        var body: some View {
+            configuration.label
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .foregroundStyle(isFocused ? Color.black : Color.white)
+                .background(
+                    isFocused ? Color.white : (isSelected ? Color.red : Color.white.opacity(0.16)),
+                    in: Capsule()
+                )
+                .scaleEffect(isFocused ? 1.08 : (configuration.isPressed ? 0.96 : 1.0))
+                .animation(.easeOut(duration: 0.12), value: isFocused)
+        }
+    }
+}
+
 // MARK: - Search
 
 /// A button that opens a text prompt, so search is opt-in rather than a permanent bar on the screen.
@@ -23,32 +57,55 @@ struct MyTubeSearchButton: View {
 
     let prompt: String
 
+    /// Shows only the magnifier, for headers that are short on space.
+    var iconOnly = false
+
     @State
     private var isPresenting = false
 
     var body: some View {
         HStack(spacing: 12) {
-            Button {
-                isPresenting = true
-            } label: {
-                Label(text.isEmpty ? "Search" : text, systemImage: "magnifyingglass")
-                    .font(.callout)
-                    .lineLimit(1)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 4)
-            }
-            .buttonStyle(.bordered)
-
-            if !text.isEmpty {
+            if iconOnly {
                 Button {
-                    text = ""
+                    isPresenting = true
                 } label: {
-                    Label("Clear", systemImage: "xmark.circle.fill")
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                }
+                .buttonStyle(MyTubeCompactButtonStyle())
+
+                if !text.isEmpty {
+                    Button {
+                        text = ""
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption)
+                    }
+                    .buttonStyle(MyTubeCompactButtonStyle())
+                }
+            } else {
+                Button {
+                    isPresenting = true
+                } label: {
+                    Label(text.isEmpty ? "Search" : text, systemImage: "magnifyingglass")
                         .font(.callout)
+                        .lineLimit(1)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 4)
                 }
                 .buttonStyle(.bordered)
+
+                if !text.isEmpty {
+                    Button {
+                        text = ""
+                    } label: {
+                        Label("Clear", systemImage: "xmark.circle.fill")
+                            .font(.callout)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.bordered)
+                }
             }
         }
         .fullScreenCover(isPresented: $isPresenting) {
@@ -125,117 +182,227 @@ enum MyTubeFormat {
 
 // MARK: - Featured hero
 
-/// Full-width banner for the random featured movie or show at the top of a browse screen.
+/// Lays children out left to right and wraps to a new row when one doesn't fit, so tags are never squeezed.
+struct MyTubeFlowLayout: Layout {
+
+    var spacing: CGFloat = 10
+    var lineSpacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(in: proposal.width ?? .infinity, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let result = arrange(in: bounds.width, subviews: subviews)
+        for (index, origin) in result.origins.enumerated() {
+            subviews[index].place(
+                at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
+                anchor: .topLeading,
+                proposal: .unspecified
+            )
+        }
+    }
+
+    private func arrange(in maxWidth: CGFloat, subviews: Subviews) -> (size: CGSize, origins: [CGPoint]) {
+        var origins: [CGPoint] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+
+            if x > 0, x + size.width > maxWidth {
+                y += rowHeight + lineSpacing
+                x = 0
+                rowHeight = 0
+            }
+
+            origins.append(CGPoint(x: x, y: y))
+            x += size.width
+            usedWidth = max(usedWidth, x)
+            x += spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+
+        return (CGSize(width: usedWidth, height: y + rowHeight), origins)
+    }
+}
+
+/// Banner for the random featured movie or show, and the header of a detail screen.
+/// The portrait poster is on the left and the 16:9 backdrop on the right, shown whole so faces are never cropped.
+/// The text is laid over the backdrop.
 struct MyTubeFeaturedHero<Actions: View>: View {
 
-    let badge: String
+    static var height: CGFloat { 560 }
+
+    let badge: String?
     let badgeTint: Color
     let title: String
     let placeholderSystemName: String
+    let posterPath: String?
     let backdropPath: String?
     let rating: Double?
     let metadata: [String]
     let genres: [String]
     let overview: String?
+    let overviewLineLimit: Int
     private let actions: Actions
 
     init(
-        badge: String,
-        badgeTint: Color,
+        badge: String? = nil,
+        badgeTint: Color = .red,
         title: String,
         placeholderSystemName: String,
+        posterPath: String?,
         backdropPath: String?,
         rating: Double?,
         metadata: [String],
         genres: [String],
         overview: String?,
+        overviewLineLimit: Int = 3,
         @ViewBuilder actions: () -> Actions
     ) {
         self.badge = badge
         self.badgeTint = badgeTint
         self.title = title
         self.placeholderSystemName = placeholderSystemName
+        self.posterPath = posterPath
         self.backdropPath = backdropPath
         self.rating = rating
         self.metadata = metadata
         self.genres = genres
         self.overview = overview
+        self.overviewLineLimit = overviewLineLimit
         self.actions = actions()
     }
 
-    var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            MyTubeArtworkView(imagePath: backdropPath, placeholderSystemName: placeholderSystemName)
+    private var backdropWidth: CGFloat {
+        Self.height * 16 / 9
+    }
 
-            LinearGradient(
-                colors: [.black.opacity(0.0), .black.opacity(0.55), .black.opacity(0.9)],
-                startPoint: .top,
-                endPoint: .bottom
+    var body: some View {
+        HStack(spacing: 0) {
+            posterPanel
+            backdropPanel
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.height)
+        .background(Color(white: 0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 50)
+    }
+
+    /// The poster is shown whole; a blurred copy fills the rest of the panel.
+    private var posterPanel: some View {
+        ZStack {
+            MyTubeArtworkView(imagePath: posterPath ?? backdropPath, placeholderSystemName: placeholderSystemName)
+                .blur(radius: 40)
+                .overlay(Color.black.opacity(0.55))
+
+            MyTubeArtworkView(
+                imagePath: posterPath ?? backdropPath,
+                placeholderSystemName: placeholderSystemName,
+                contentMode: .fit
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .padding(28)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.height)
+        .clipped()
+    }
+
+    private var backdropPanel: some View {
+        ZStack(alignment: .bottomLeading) {
+            MyTubeArtworkView(
+                imagePath: backdropPath ?? posterPath,
+                placeholderSystemName: placeholderSystemName,
+                contentMode: .fit
             )
 
+            Color.black.opacity(0.22)
+
             LinearGradient(
-                colors: [.black.opacity(0.7), .black.opacity(0.0)],
+                colors: [.black.opacity(0.88), .black.opacity(0.6), .black.opacity(0.0)],
                 startPoint: .leading,
                 endPoint: .trailing
             )
 
-            VStack(alignment: .leading, spacing: 16) {
-                Text(badge.uppercased())
-                    .font(.caption)
-                    .fontWeight(.bold)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(badgeTint, in: RoundedRectangle(cornerRadius: 6))
+            LinearGradient(
+                colors: [.black.opacity(0.0), .black.opacity(0.7)],
+                startPoint: .center,
+                endPoint: .bottom
+            )
 
-                Text(title)
-                    .font(.largeTitle.bold())
-                    .lineLimit(2)
-
-                HStack(spacing: 14) {
-                    if let rating {
-                        Label {
-                            Text(rating, format: .number.precision(.fractionLength(1)))
-                        } icon: {
-                            Image(systemName: "star.fill")
-                                .foregroundStyle(.yellow)
-                        }
-                    }
-
-                    ForEach(Array(metadata.enumerated()), id: \.offset) { _, value in
-                        Text(value)
-                    }
-
-                    ForEach(genres, id: \.self) { genre in
-                        Text(genre)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(.white.opacity(0.16), in: Capsule())
-                    }
-                }
-                .font(.callout)
-                .foregroundStyle(.white.opacity(0.92))
-
-                if let overview, !overview.isEmpty {
-                    Text(overview)
-                        .font(.callout)
-                        .lineSpacing(4)
-                        .lineLimit(3)
-                        .foregroundStyle(.white.opacity(0.85))
-                }
-
-                HStack(spacing: 16) {
-                    actions
-                }
-                .padding(.top, 4)
-            }
-            .frame(maxWidth: 1000, alignment: .leading)
-            .padding(.horizontal, 50)
-            .padding(.vertical, 40)
+            details
+                .frame(maxWidth: 600, alignment: .leading)
+                .padding(.horizontal, 36)
+                .padding(.vertical, 32)
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 560)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .padding(.horizontal, 50)
+        .frame(width: backdropWidth, height: Self.height)
+        .clipped()
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let badge {
+                Text(badge.uppercased())
+                    .font(.caption2)
+                    .fontWeight(.bold)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(badgeTint, in: RoundedRectangle(cornerRadius: 6))
+            }
+
+            Text(title)
+                .font(.title3.bold())
+                .lineLimit(2)
+
+            MyTubeFlowLayout(spacing: 12, lineSpacing: 8) {
+                if let rating {
+                    Label {
+                        Text(rating, format: .number.precision(.fractionLength(1)))
+                    } icon: {
+                        Image(systemName: "star.fill")
+                            .foregroundStyle(.yellow)
+                    }
+                    .font(.caption)
+                    .fixedSize()
+                }
+
+                ForEach(Array(metadata.enumerated()), id: \.offset) { _, value in
+                    Text(value)
+                        .font(.caption)
+                        .fixedSize()
+                }
+
+                ForEach(genres, id: \.self) { genre in
+                    Text(genre)
+                        .font(.caption2)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(.white.opacity(0.18), in: Capsule())
+                }
+            }
+            .foregroundStyle(.white.opacity(0.92))
+
+            if let overview, !overview.isEmpty {
+                Text(overview)
+                    .font(.caption)
+                    .lineSpacing(3)
+                    .lineLimit(overviewLineLimit)
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+
+            HStack(spacing: 16) {
+                actions
+            }
+            .padding(.top, 6)
+        }
     }
 }
 

@@ -267,65 +267,18 @@ struct MyTubeDetailHeader<Actions: View>: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 32) {
-            MyTubeArtworkView(imagePath: posterPath, placeholderSystemName: placeholderSystemName)
-                .frame(width: 220, height: 330)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-
-            VStack(alignment: .leading, spacing: 18) {
-                Text(title)
-                    .font(.largeTitle.bold())
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                HStack(spacing: 10) {
-                    if let rating {
-                        Label {
-                            Text(rating, format: .number.precision(.fractionLength(1)))
-                        } icon: {
-                            Image(systemName: "star.fill")
-                                .foregroundStyle(.yellow)
-                        }
-                    }
-
-                    ForEach(Array(metadata.enumerated()), id: \.offset) { _, value in
-                        Text(value)
-                    }
-
-                    ForEach(genres, id: \.self) { genre in
-                        Text(genre)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(.white.opacity(0.14), in: Capsule())
-                    }
-                }
-                .font(.callout)
-                .foregroundStyle(.white.opacity(0.92))
-
-                if let overview, !overview.isEmpty {
-                    Text(overview)
-                        .font(.callout)
-                        .lineSpacing(5)
-                        .foregroundStyle(.white.opacity(0.9))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                HStack(spacing: 16) {
-                    actions
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            // Shown whole at 16:9; filling the wide header would crop the top and bottom.
-            MyTubeArtworkView(imagePath: backdropPath, placeholderSystemName: placeholderSystemName, contentMode: .fit)
-                .frame(width: 720, height: 405)
-                .background(Color.black)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+        MyTubeFeaturedHero(
+            title: title,
+            placeholderSystemName: placeholderSystemName,
+            posterPath: posterPath,
+            backdropPath: backdropPath,
+            rating: rating,
+            metadata: metadata,
+            genres: genres,
+            overview: overview,
+            overviewLineLimit: 5
+        ) {
+            actions
         }
-        .padding(.horizontal, 50)
-        .padding(.vertical, 40)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(white: 0.1))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 }

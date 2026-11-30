@@ -373,6 +373,16 @@ struct MyTubeMusicTracksResponse: Decodable, Sendable {
     let tracks: [MyTubeMusicTrack]
 }
 
+/// Only the part of `music/home` the tvOS app uses.
+struct MyTubeMusicHomeResponse: Decodable, Sendable {
+
+    let recentlyPlayed: [MyTubeMusicTrack]
+
+    enum CodingKeys: String, CodingKey {
+        case recentlyPlayed = "recently_played"
+    }
+}
+
 /// An artist or collection group, as listed by `music/artists` and `music/collections`.
 struct MyTubeMusicGroup: Identifiable, Hashable, Decodable, Sendable {
 

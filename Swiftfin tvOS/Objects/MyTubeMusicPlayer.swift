@@ -9,11 +9,28 @@
 import AVFoundation
 import Foundation
 
+/// Playback position, kept apart from the player so the song lists don't redraw every tick.
+@MainActor
+final class MyTubeMusicClock: ObservableObject {
+
+    @Published
+    fileprivate(set) var time: Double = 0
+
+    @Published
+    fileprivate(set) var duration: Double = 0
+
+    var fraction: Double {
+        duration > 0 ? min(max(time / duration, 0), 1) : 0
+    }
+}
+
 /// Owns the single audio player used by the MyTube music tab.
 @MainActor
 final class MyTubeMusicPlayer: ObservableObject {
 
     static let shared = MyTubeMusicPlayer()
+
+    let clock = MyTubeMusicClock()
 
     @Published
     private(set) var queue: [MyTubeMusicTrack] = []
@@ -39,7 +56,22 @@ final class MyTubeMusicPlayer: ObservableObject {
         return queue[currentIndex]
     }
 
-    private init() {}
+    private init() {
+        let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
+        player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            let seconds = time.seconds
+            Task { @MainActor [weak self] in self?.tick(seconds) }
+        }
+    }
+
+    private func tick(_ seconds: Double) {
+        guard currentTrack != nil else { return }
+
+        clock.time = seconds.isFinite ? max(seconds, 0) : 0
+
+        let itemDuration = player.currentItem?.duration.seconds ?? 0
+        clock.duration = itemDuration.isFinite && itemDuration > 0 ? itemDuration : (currentTrack?.duration ?? 0)
+    }
 
     func play(at index: Int, in tracks: [MyTubeMusicTrack]) {
         guard tracks.indices.contains(index) else { return }
@@ -96,6 +128,8 @@ final class MyTubeMusicPlayer: ObservableObject {
         errorMessage = nil
         currentIndex = nil
         queue = []
+        clock.time = 0
+        clock.duration = 0
     }
 
     private func start(at index: Int, useFallback: Bool = false) {
@@ -103,7 +137,8 @@ final class MyTubeMusicPlayer: ObservableObject {
         currentIndex = index
         errorMessage = nil
         isUsingFallback = useFallback
-
+        clock.time = 0
+        clock.duration = track.duration
         let path = useFallback ? Self.fallbackStreamPath(for: track.streamUrl) : track.streamUrl
         guard let url = MyTubeClient.shared.resolve(path) else {
             fail("Couldn't build a stream URL for \(track.title)", item: nil)

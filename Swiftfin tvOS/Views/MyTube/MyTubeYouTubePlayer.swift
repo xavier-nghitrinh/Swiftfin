@@ -548,6 +548,8 @@ private struct MyTubeYouTubeTrackPanel: View {
                 .padding(.vertical, 40)
             }
         }
+        // A dark backdrop keeps the options readable over bright video.
+        .background(Color.black.opacity(0.7).ignoresSafeArea())
     }
 
     private func column<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
