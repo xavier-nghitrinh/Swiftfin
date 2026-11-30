@@ -45,6 +45,10 @@ final class MyTubeMusicPlayer: ObservableObject {
     @Published
     private(set) var errorMessage: String?
 
+    /// The full-screen lyrics and waveform view over the music screens. Shown when a song is chosen.
+    @Published
+    var isNowPlayingVisible = false
+
     private let player = AVPlayer()
     private var isUsingFallback = false
     private var endObserver: NSObjectProtocol?
@@ -77,6 +81,7 @@ final class MyTubeMusicPlayer: ObservableObject {
         guard tracks.indices.contains(index) else { return }
         queue = tracks
         start(at: index)
+        isNowPlayingVisible = true
     }
 
     /// Plays a whole list from the top, or in random order, then carries on to the next track.
@@ -84,6 +89,7 @@ final class MyTubeMusicPlayer: ObservableObject {
         guard !tracks.isEmpty else { return }
         queue = shuffled ? tracks.shuffled() : tracks
         start(at: 0)
+        isNowPlayingVisible = true
     }
 
     func togglePlayback() {
@@ -104,6 +110,7 @@ final class MyTubeMusicPlayer: ObservableObject {
         guard isPlaying else { return }
         player.pause()
         isPlaying = false
+        isNowPlayingVisible = false
     }
 
     func next() {
@@ -128,6 +135,7 @@ final class MyTubeMusicPlayer: ObservableObject {
         errorMessage = nil
         currentIndex = nil
         queue = []
+        isNowPlayingVisible = false
         clock.time = 0
         clock.duration = 0
     }

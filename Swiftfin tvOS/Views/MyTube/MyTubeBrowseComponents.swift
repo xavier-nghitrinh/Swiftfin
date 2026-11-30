@@ -235,7 +235,7 @@ struct MyTubeFlowLayout: Layout {
 /// The text is laid over the backdrop.
 struct MyTubeFeaturedHero<Actions: View>: View {
 
-    static var height: CGFloat { 560 }
+    static var height: CGFloat { 616 }
 
     let badge: String?
     let badgeTint: Color
@@ -261,7 +261,7 @@ struct MyTubeFeaturedHero<Actions: View>: View {
         metadata: [String],
         genres: [String],
         overview: String?,
-        overviewLineLimit: Int = 3,
+        overviewLineLimit: Int = 4,
         @ViewBuilder actions: () -> Actions
     ) {
         self.badge = badge
@@ -283,9 +283,13 @@ struct MyTubeFeaturedHero<Actions: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            posterPanel
-            backdropPanel
+        ZStack {
+            ambient
+
+            HStack(spacing: 0) {
+                posterPanel
+                backdropPanel
+            }
         }
         .frame(maxWidth: .infinity)
         .frame(height: Self.height)
@@ -294,51 +298,67 @@ struct MyTubeFeaturedHero<Actions: View>: View {
         .padding(.horizontal, 50)
     }
 
-    /// The poster is shown whole; a blurred copy fills the rest of the panel.
-    private var posterPanel: some View {
-        ZStack {
-            MyTubeArtworkView(imagePath: posterPath ?? backdropPath, placeholderSystemName: placeholderSystemName)
-                .blur(radius: 40)
-                .overlay(Color.black.opacity(0.55))
-
-            MyTubeArtworkView(
-                imagePath: posterPath ?? backdropPath,
-                placeholderSystemName: placeholderSystemName,
-                contentMode: .fit
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .padding(28)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: Self.height)
-        .clipped()
+    /// A blurred, darkened copy of the poster fills the whole banner, so the poster and backdrop blend into it.
+    private var ambient: some View {
+        MyTubeArtworkView(imagePath: posterPath ?? backdropPath, placeholderSystemName: placeholderSystemName)
+            .blur(radius: 50)
+            .overlay(Color.black.opacity(0.6))
+            .clipped()
     }
 
+    private var posterPanel: some View {
+        MyTubeArtworkView(
+            imagePath: posterPath ?? backdropPath,
+            placeholderSystemName: placeholderSystemName,
+            contentMode: .fit
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .padding(.vertical, 28)
+        .padding(.horizontal, 36)
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.height)
+    }
+
+    /// The backdrop is shown whole at 16:9 against the right edge. Its left edge fades out instead of ending sharply.
     private var backdropPanel: some View {
         ZStack(alignment: .bottomLeading) {
-            MyTubeArtworkView(
-                imagePath: backdropPath ?? posterPath,
-                placeholderSystemName: placeholderSystemName,
-                contentMode: .fit
-            )
+            ZStack {
+                MyTubeArtworkView(
+                    imagePath: backdropPath ?? posterPath,
+                    placeholderSystemName: placeholderSystemName,
+                    contentMode: .fit
+                )
 
-            Color.black.opacity(0.22)
+                Color.black.opacity(0.22)
 
-            LinearGradient(
-                colors: [.black.opacity(0.88), .black.opacity(0.6), .black.opacity(0.0)],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
+                LinearGradient(
+                    colors: [.black.opacity(0.85), .black.opacity(0.55), .black.opacity(0.0)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
 
-            LinearGradient(
-                colors: [.black.opacity(0.0), .black.opacity(0.7)],
-                startPoint: .center,
-                endPoint: .bottom
+                LinearGradient(
+                    colors: [.black.opacity(0.0), .black.opacity(0.7)],
+                    startPoint: .center,
+                    endPoint: .bottom
+                )
+            }
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black, location: 0.22),
+                        .init(color: .black, location: 1)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
             )
 
             details
                 .frame(maxWidth: 600, alignment: .leading)
-                .padding(.horizontal, 36)
+                .padding(.leading, 70)
+                .padding(.trailing, 36)
                 .padding(.vertical, 32)
         }
         .frame(width: backdropWidth, height: Self.height)
@@ -349,15 +369,14 @@ struct MyTubeFeaturedHero<Actions: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             if let badge {
                 Text(badge.uppercased())
-                    .font(.caption2)
-                    .fontWeight(.bold)
+                    .font(.system(size: 16, weight: .bold))
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 3)
                     .background(badgeTint, in: RoundedRectangle(cornerRadius: 6))
             }
 
             Text(title)
-                .font(.title3.bold())
+                .font(.system(size: 34, weight: .bold))
                 .lineLimit(2)
 
             MyTubeFlowLayout(spacing: 12, lineSpacing: 8) {
@@ -368,23 +387,23 @@ struct MyTubeFeaturedHero<Actions: View>: View {
                         Image(systemName: "star.fill")
                             .foregroundStyle(.yellow)
                     }
-                    .font(.caption)
+                    .font(.system(size: 20))
                     .fixedSize()
                 }
 
                 ForEach(Array(metadata.enumerated()), id: \.offset) { _, value in
                     Text(value)
-                        .font(.caption)
+                        .font(.system(size: 20))
                         .fixedSize()
                 }
 
                 ForEach(genres, id: \.self) { genre in
                     Text(genre)
-                        .font(.caption2)
+                        .font(.system(size: 18))
                         .lineLimit(1)
                         .fixedSize()
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 3)
                         .background(.white.opacity(0.18), in: Capsule())
                 }
             }
@@ -392,7 +411,7 @@ struct MyTubeFeaturedHero<Actions: View>: View {
 
             if let overview, !overview.isEmpty {
                 Text(overview)
-                    .font(.caption)
+                    .font(.system(size: 20))
                     .lineSpacing(3)
                     .lineLimit(overviewLineLimit)
                     .foregroundStyle(.white.opacity(0.85))

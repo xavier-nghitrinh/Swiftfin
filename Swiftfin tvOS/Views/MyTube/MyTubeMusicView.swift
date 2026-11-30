@@ -557,7 +557,7 @@ private struct MyTubeMusicTrackList: View {
     }
 
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 14) {
+        LazyVGrid(columns: columns, spacing: 10) {
             // Offset ids because a playlist can contain the same track more than once.
             ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
                 row(track, index: index)
@@ -570,16 +570,16 @@ private struct MyTubeMusicTrackList: View {
         MyTubeTileButton(action: {
             player.play(at: index, in: tracks)
         }) { isFocused in
-            HStack(spacing: 16) {
+            HStack(spacing: 14) {
                 MyTubeArtworkView(imagePath: track.imageUrl, placeholderSystemName: "music.note")
-                    .frame(width: 64, height: 64)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .frame(width: 52, height: 52)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
 
-                VStack(alignment: .leading, spacing: 2) {
-                    MyTubeMarqueeText(text: track.title, font: .footnote.weight(.semibold), isScrolling: isFocused)
+                VStack(alignment: .leading, spacing: 1) {
+                    MyTubeMarqueeText(text: track.title, font: .system(size: 22, weight: .semibold), isScrolling: isFocused)
 
                     if let artist = track.artist {
-                        MyTubeMarqueeText(text: artist, font: .caption2, isScrolling: isFocused)
+                        MyTubeMarqueeText(text: artist, font: .system(size: 18), isScrolling: isFocused)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -588,17 +588,17 @@ private struct MyTubeMusicTrackList: View {
 
                 if player.currentTrack?.id == track.id {
                     Image(systemName: player.isPlaying ? "speaker.wave.2.fill" : "speaker.fill")
-                        .font(.footnote)
+                        .font(.system(size: 18))
                         .foregroundStyle(.red)
                 } else if let duration = durationText(track.duration) {
                     Text(duration)
-                        .font(.caption2)
+                        .font(.system(size: 18))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 isFocused ? Color.white.opacity(0.24) : Color.white.opacity(0.07),
@@ -613,14 +613,27 @@ private struct MyTubeMusicTrackList: View {
 // MARK: - Now playing
 
 /// A fixed bar at the bottom of the screen, outside the scrolling content, so it is never pushed out of view.
+/// Choosing a song also covers the rest of the screen with the lyrics and waveform; Menu backs out of that cover.
 /// The remote's Play/Pause button also pauses and resumes music from any music screen.
 private struct MyTubeMiniPlayerModifier: ViewModifier {
 
     @ObservedObject
     private var player = MyTubeMusicPlayer.shared
 
+    private var isCovered: Bool {
+        player.isNowPlayingVisible && player.currentTrack != nil
+    }
+
     func body(content: Content) -> some View {
         content
+            .disabled(isCovered)
+            .overlay {
+                if isCovered {
+                    MyTubeNowPlayingOverlay()
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeInOut(duration: 0.3), value: isCovered)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if let track = player.currentTrack {
                     bar(track)
@@ -711,9 +724,6 @@ private struct MyTubeMusicTransportButtons: View {
     @ObservedObject
     private var player = MyTubeMusicPlayer.shared
 
-    @State
-    private var isShowingLyrics = false
-
     /// After a failed track, the play button retries that track.
     private var playPauseSymbol: String {
         if player.errorMessage != nil { return "arrow.clockwise" }
@@ -736,13 +746,10 @@ private struct MyTubeMusicTransportButtons: View {
                 }
 
                 iconButton("textformat") {
-                    isShowingLyrics = true
+                    player.isNowPlayingVisible = true
                 }
             }
             .padding(.leading, 14)
-            .fullScreenCover(isPresented: $isShowingLyrics) {
-                MyTubeLyricsView()
-            }
         }
     }
 
@@ -755,8 +762,64 @@ private struct MyTubeMusicTransportButtons: View {
     }
 }
 
-/// Scrolling lyrics for the current song. Menu closes it.
-private struct MyTubeLyricsView: View {
+/// The full-screen player: blank top, scrolling lyrics, and a dancing waveform tinted from the song's thumbnail.
+/// The bottom bar stays visible underneath. Menu hides this cover.
+private struct MyTubeNowPlayingOverlay: View {
+
+    @ObservedObject
+    private var player = MyTubeMusicPlayer.shared
+
+    @StateObject
+    private var palette = MyTubeThumbnailPalette()
+
+    var body: some View {
+        GeometryReader { geometry in
+            let unit = geometry.size.height / 9
+
+            VStack(spacing: 0) {
+                Color.clear
+                    .frame(height: unit)
+
+                MyTubeLyricsPane()
+                    .frame(maxWidth: 1200)
+                    .frame(height: unit * 5)
+
+                MyTubeWaveformView(colors: palette.colors, isPlaying: player.isPlaying)
+                    .frame(maxWidth: 1400)
+                    .frame(height: unit * 3)
+                    .padding(.horizontal, 60)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background {
+            ZStack {
+                Rectangle()
+                    .fill(.regularMaterial)
+
+                Color.black.opacity(0.55)
+
+                LinearGradient(
+                    colors: [.clear, palette.colors[0].opacity(0.3)],
+                    startPoint: .center,
+                    endPoint: .bottom
+                )
+            }
+            .ignoresSafeArea()
+        }
+        // Holds focus so that Menu reaches the exit handler and nothing underneath can be selected.
+        .focusable()
+        .focusEffectDisabled()
+        .onExitCommand {
+            player.isNowPlayingVisible = false
+        }
+        .task(id: player.currentTrack?.id) {
+            await palette.load(imagePath: player.currentTrack?.imageUrl)
+        }
+    }
+}
+
+/// Lyrics for the current song, or nothing at all when there are none.
+private struct MyTubeLyricsPane: View {
 
     @ObservedObject
     private var player = MyTubeMusicPlayer.shared
@@ -764,47 +827,8 @@ private struct MyTubeLyricsView: View {
     @State
     private var lyrics: MyTubeLyrics?
 
-    @State
-    private var isLoading = true
-
-    @State
-    private var errorMessage: String?
-
     var body: some View {
-        VStack(spacing: 24) {
-            if let track = player.currentTrack {
-                VStack(spacing: 6) {
-                    Text(track.title)
-                        .font(.title3)
-                        .fontWeight(.bold)
-                        .lineLimit(1)
-
-                    if let artist = track.artist {
-                        Text(artist)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-            }
-
-            content
-                .frame(maxWidth: 1100, maxHeight: .infinity)
-        }
-        .padding(.vertical, 60)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: player.currentTrack?.id) {
-            await load()
-        }
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        if isLoading {
-            ProgressView()
-        } else if let errorMessage {
-            message(errorMessage)
-        } else {
+        Group {
             switch lyrics {
             case let .synced(lines):
                 MyTubeSyncedLyrics(lines: lines, clock: player.clock)
@@ -814,26 +838,26 @@ private struct MyTubeLyricsView: View {
                     VStack(spacing: 28) {
                         ForEach(Array(paragraphs(text).enumerated()), id: \.offset) { _, paragraph in
                             Text(paragraph)
-                                .font(.callout)
+                                .font(.system(size: 30))
                                 .multilineTextAlignment(.center)
                                 .frame(maxWidth: .infinity)
                                 .focusable()
                         }
                     }
+                    .padding(.vertical, 40)
                 }
-            case .instrumental:
-                message("Instrumental")
-            case nil:
-                message("No lyrics found for this song.")
+            case .instrumental, nil:
+                Color.clear
             }
         }
-    }
+        .task(id: player.currentTrack?.id) {
+            lyrics = nil
+            guard let track = player.currentTrack else { return }
 
-    private func message(_ text: String) -> some View {
-        Text(text)
-            .font(.title3)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
+            let result = try? await MyTubeLyricsLoader.shared.lyrics(for: track)
+            guard !Task.isCancelled else { return }
+            lyrics = result
+        }
     }
 
     private func paragraphs(_ text: String) -> [String] {
@@ -842,25 +866,6 @@ private struct MyTubeLyricsView: View {
             .components(separatedBy: "\n\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-    }
-
-    private func load() async {
-        guard let track = player.currentTrack else { return }
-
-        isLoading = true
-        errorMessage = nil
-        lyrics = nil
-
-        do {
-            let result = try await MyTubeLyricsLoader.shared.lyrics(for: track)
-            guard !Task.isCancelled else { return }
-            lyrics = result
-        } catch {
-            guard !Task.isCancelled else { return }
-            errorMessage = "Couldn't load lyrics. Try again later."
-        }
-
-        isLoading = false
     }
 }
 
@@ -879,17 +884,17 @@ private struct MyTubeSyncedLyrics: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(spacing: 22) {
+                VStack(spacing: 24) {
                     ForEach(lines) { line in
                         Text(line.text.isEmpty ? " " : line.text)
-                            .font(line.id == activeIndex ? Font.title3.weight(.bold) : Font.callout)
+                            .font(.system(size: line.id == activeIndex ? 40 : 30, weight: line.id == activeIndex ? .bold : .regular))
                             .foregroundStyle(line.id == activeIndex ? Color.white : Color.white.opacity(0.4))
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity)
                             .id(line.id)
                     }
                 }
-                .padding(.vertical, 200)
+                .padding(.vertical, 180)
                 .animation(.easeInOut(duration: 0.25), value: activeIndex)
             }
             .onChange(of: activeIndex, initial: true) { _, index in
@@ -898,7 +903,57 @@ private struct MyTubeSyncedLyrics: View {
                     proxy.scrollTo(index, anchor: .center)
                 }
             }
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black, location: 0.2),
+                        .init(color: .black, location: 0.8),
+                        .init(color: .clear, location: 1)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
         }
+    }
+}
+
+/// Mirrored bars that move while music plays. They are an animation, not a live analysis of the audio,
+/// because the streamed audio can't be sampled.
+private struct MyTubeWaveformView: View {
+
+    let colors: [Color]
+    let isPlaying: Bool
+
+    private let barCount = 56
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+
+            GeometryReader { geometry in
+                HStack(alignment: .center, spacing: 8) {
+                    ForEach(0 ..< barCount, id: \.self) { index in
+                        Capsule()
+                            .fill(LinearGradient(colors: colors, startPoint: .bottom, endPoint: .top))
+                            .frame(height: max(10, geometry.size.height * level(index, time: time)))
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private func level(_ index: Int, time: Double) -> CGFloat {
+        guard isPlaying else { return 0.06 }
+
+        let x = Double(index)
+        let wave = sin(time * 3.1 + x * 0.55) * 0.4 + sin(time * 5.3 + x * 1.37) * 0.35 + sin(time * 1.7 + x * 0.21) * 0.25
+        let energy = (wave + 1) / 2
+        // Bars toward the middle swing wider than those at the edges.
+        let taper = 0.35 + 0.65 * sin(Double.pi * (x + 0.5) / Double(barCount))
+        return CGFloat(0.1 + 0.9 * energy * taper)
     }
 }
 

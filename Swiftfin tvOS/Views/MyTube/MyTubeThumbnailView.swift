@@ -276,7 +276,7 @@ struct MyTubeDetailHeader<Actions: View>: View {
             metadata: metadata,
             genres: genres,
             overview: overview,
-            overviewLineLimit: 5
+            overviewLineLimit: 7
         ) {
             actions
         }
