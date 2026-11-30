@@ -97,10 +97,11 @@ class MusicService:
     def _collections(cls, cursor, user_id: str) -> List[Dict[str, Any]]:
         """Each subscribed YouTube playlist is a collection."""
         cursor.execute("""
-            SELECT p.title AS name, COUNT(i.video_id) AS track_count, p.thumbnail_url AS image_url
+            SELECT p.playlist_id, p.title AS name, COUNT(v.video_id) AS track_count, p.thumbnail_url AS image_url
             FROM user_yt_subscriptions s
             JOIN yt_playlists p ON p.playlist_id = s.source_id
             LEFT JOIN yt_playlist_items i ON i.playlist_id = p.playlist_id
+            LEFT JOIN yt_videos v ON v.video_id = i.video_id
             WHERE s.user_id = ? AND s.kind = 'playlist'
             GROUP BY p.playlist_id
             ORDER BY p.title COLLATE NOCASE
@@ -189,6 +190,25 @@ class MusicService:
                 (collection,),
                 "t.artist, t.title",
             )
+
+    @classmethod
+    def get_collection_by_id(cls, user_id: str, playlist_id: str) -> Optional[Dict[str, Any]]:
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT p.title FROM yt_playlists p
+                JOIN user_yt_subscriptions s ON s.source_id = p.playlist_id
+                WHERE s.user_id = ? AND s.kind = 'playlist' AND p.playlist_id = ?
+            """, (user_id, playlist_id))
+            row = cursor.fetchone()
+            if not row:
+                return None
+            tracks = cls._query_tracks(
+                cursor, user_id,
+                "WHERE t.track_id IN (SELECT video_id FROM yt_playlist_items WHERE playlist_id = ?)",
+                (playlist_id,), "t.artist, t.title",
+            )
+            return {"collection": row["title"], "tracks": tracks}
 
     @classmethod
     def get_favorites(cls, user_id: str) -> List[Dict[str, Any]]:

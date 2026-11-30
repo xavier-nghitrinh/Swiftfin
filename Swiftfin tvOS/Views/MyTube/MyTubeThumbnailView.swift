@@ -164,6 +164,7 @@ struct MyTubeArtworkView: View {
 
     let imagePath: String?
     let placeholderSystemName: String
+    var contentMode: ContentMode = .fill
 
     @State
     private var base64Image: UIImage?
@@ -196,12 +197,12 @@ struct MyTubeArtworkView: View {
                 if let base64Image {
                     Image(uiImage: base64Image)
                         .resizable()
-                        .scaledToFill()
+                        .aspectRatio(contentMode: contentMode)
                 } else if let imageURL {
                     AsyncImage(url: imageURL) { phase in
                         switch phase {
                         case let .success(image):
-                            image.resizable().scaledToFill()
+                            image.resizable().aspectRatio(contentMode: contentMode)
                         case .empty:
                             ZStack {
                                 Color(white: 0.15)
@@ -211,7 +212,6 @@ struct MyTubeArtworkView: View {
                             placeholder
                         }
                     }
-
                 } else {
                     placeholder
                 }
@@ -267,7 +267,7 @@ struct MyTubeDetailHeader<Actions: View>: View {
     }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 32) {
+        HStack(alignment: .center, spacing: 32) {
             MyTubeArtworkView(imagePath: posterPath, placeholderSystemName: placeholderSystemName)
                 .frame(width: 220, height: 330)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -315,24 +315,17 @@ struct MyTubeDetailHeader<Actions: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            // Shown whole at 16:9; filling the wide header would crop the top and bottom.
+            MyTubeArtworkView(imagePath: backdropPath, placeholderSystemName: placeholderSystemName, contentMode: .fit)
+                .frame(width: 720, height: 405)
+                .background(Color.black)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
         }
         .padding(.horizontal, 50)
         .padding(.vertical, 40)
-        .frame(maxWidth: .infinity, minHeight: 540, alignment: .bottomLeading)
-        .background {
-            GeometryReader { geometry in
-                MyTubeArtworkView(imagePath: backdropPath, placeholderSystemName: placeholderSystemName)
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                    .overlay(Color.black.opacity(0.42))
-                    .overlay {
-                        LinearGradient(
-                            colors: [.black.opacity(0.15), .black.opacity(0.78)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    }
-            }
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(white: 0.1))
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 }

@@ -88,9 +88,11 @@ def master_playlist(video_fmt: dict, audio_fmt: dict | None) -> str:
 
 
 def audio_master_playlist(audio_fmt: dict) -> str:
-    bandwidth = audio_fmt.get("abr") or audio_fmt.get("tbr") or 0
-    attrs = f'BANDWIDTH={int(bandwidth * 1000)},CODECS="mp4a.40.2"'
-    return "\n".join(["#EXTM3U", "#EXT-X-STREAM-INF:" + attrs, f"tracks/{audio_fmt['format_id']}/index.m3u8"]) + "\n"
+    # Apple players reject a variant with BANDWIDTH=0, which happens when YouTube reports no bitrate for the track.
+    bandwidth = int((audio_fmt.get("abr") or audio_fmt.get("tbr") or 128) * 1000)
+    attrs = f'BANDWIDTH={bandwidth},CODECS="mp4a.40.2"'
+    return "\n".join(["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-STREAM-INF:" + attrs,
+                      f"tracks/{audio_fmt['format_id']}/index.m3u8"]) + "\n"
 
 
 class _Track:

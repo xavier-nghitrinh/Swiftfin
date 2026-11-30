@@ -480,6 +480,9 @@ struct MyTubeShow: Identifiable, Hashable, Codable, Sendable {
     let posterUrl: String?
     let backdropUrl: String?
     let jellyfinItemId: String
+    let startYear: Int?
+    let communityRating: Double?
+    let genres: [String]
 
     enum CodingKeys: String, CodingKey {
         case showId = "show_id"
@@ -488,6 +491,9 @@ struct MyTubeShow: Identifiable, Hashable, Codable, Sendable {
         case posterUrl = "poster_url"
         case backdropUrl = "backdrop_url"
         case jellyfinItemId = "jellyfin_item_id"
+        case startYear = "start_year"
+        case communityRating = "community_rating"
+        case genres
     }
 
     init(from decoder: Decoder) throws {
@@ -498,6 +504,15 @@ struct MyTubeShow: Identifiable, Hashable, Codable, Sendable {
         posterUrl = try container.decodeIfPresent(String.self, forKey: .posterUrl)
         backdropUrl = try container.decodeIfPresent(String.self, forKey: .backdropUrl)
         jellyfinItemId = (try? container.decode(String.self, forKey: .jellyfinItemId)) ?? ""
+        startYear = try? container.decodeIfPresent(Int.self, forKey: .startYear)
+        if let rating = try? container.decode(Double.self, forKey: .communityRating) {
+            communityRating = rating
+        } else if let rating = try? container.decode(Int.self, forKey: .communityRating) {
+            communityRating = Double(rating)
+        } else {
+            communityRating = nil
+        }
+        genres = (try? container.decode([String].self, forKey: .genres)) ?? []
     }
 }
 

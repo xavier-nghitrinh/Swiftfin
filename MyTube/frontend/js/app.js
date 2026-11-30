@@ -688,7 +688,7 @@ const App = {
     const parts = hash.slice('#music'.length).split('/').filter(Boolean);
     const section = parts[0] || 'home';
     const param = parts.length > 1 ? decodeURIComponent(parts.slice(1).join('/')) : '';
-    const tabForSection = { artist: 'artists', collection: 'collections', playlist: 'playlists' };
+    const tabForSection = { artist: 'artists', collection: 'collections', 'collection-id': 'collections', playlist: 'playlists' };
     this.setMusicTabs(tabForSection[section] || section);
 
     const token = ++this.musicRenderToken;
@@ -740,16 +740,25 @@ const App = {
       }
       case 'collections': {
         const { collections } = await api.getMusicCollections();
-        const cards = collections.map((collection) => this.musicCard({
-          image: collection.image_url,
-          title: collection.name,
-          subtitle: this.countLabel(collection.track_count, 'song'),
-          onClick: () => { window.location.hash = `#music/collection/${encodeURIComponent(collection.name)}`; }
-        }));
+        const cards = collections.map((collection) => this.musicCollectionCard(collection));
+        const form = this.musicEl('form', 'music-playlist-form');
+        const input = this.musicEl('input', 'music-playlist-input');
+        input.type = 'url';
+        input.placeholder = 'Paste a public YouTube playlist URL';
+        input.required = true;
+        const submit = this.musicEl('button', 'chip active', 'Add');
+        submit.type = 'submit';
+        form.append(input, submit);
+        form.addEventListener('submit', (event) => this.addMusicCollection(event, input, submit));
         return [
-          this.musicPageHeader('Collections', 'Grouped by the source playlist in Jellyfin'),
+          this.musicPageHeader('Collections', 'YouTube playlists added to Music'),
+          form,
           cards.length ? this.musicGrid(cards) : this.musicMessage('No collections found')
         ];
+      }
+      case 'collection-id': {
+        const { collection, tracks } = await api.getMusicCollectionById(param);
+        return this.musicTrackView(tracks, { title: collection, subtitle: this.countLabel(tracks.length, 'song'), emptyText: 'No songs found' });
       }
       case 'collection': {
         const { collection, tracks } = await api.getMusicCollection(param);
@@ -815,12 +824,7 @@ const App = {
       round: true,
       onClick: () => { window.location.hash = `#music/artist/${encodeURIComponent(artist.name)}`; }
     }));
-    const collectionCards = cardsFor(data.random_collections, (collection) => this.musicCard({
-      image: collection.image_url,
-      title: collection.name,
-      subtitle: this.countLabel(collection.track_count, 'song'),
-      onClick: () => { window.location.hash = `#music/collection/${encodeURIComponent(collection.name)}`; }
-    }));
+    const collectionCards = cardsFor(data.random_collections, (collection) => this.musicCollectionCard(collection));
     const playlistCards = cardsFor(data.playlists, (playlist) => this.musicPlaylistCard(playlist));
 
     const collectionContext = (track) => this.musicCollectionTracks(track);
@@ -1032,6 +1036,73 @@ const App = {
     try {
       const playlist = await api.createMusicPlaylist(name);
       window.location.hash = `#music/playlist/${encodeURIComponent(playlist.playlist_id)}`;
+    } catch (err) {
+      this.showToast(err.message);
+    }
+  },
+
+  async addMusicCollection(event, input, submit) {
+    event.preventDefault();
+    let url;
+    try {
+      url = new URL(input.value.trim());
+    } catch {
+      this.showToast('Enter a valid YouTube playlist URL');
+      return;
+    }
+    const id = url.searchParams.get('list');
+    if (!['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(url.hostname.toLowerCase()) ||
+        !['http:', 'https:'].includes(url.protocol) || !['/playlist', '/watch'].includes(url.pathname) ||
+        !id || !/^[\w-]{2,64}$/.test(id)) {
+      this.showToast('Enter a valid YouTube playlist URL');
+      return;
+    }
+    submit.disabled = true;
+    submit.textContent = 'Adding...';
+    try {
+      await api.subscribeYt('playlist', id);
+      this.ytSubscriptionKeys.add(`playlist:${id}`);
+      this.showToast('Added to Music');
+      this.renderMusicRoute(window.location.hash);
+    } catch (err) {
+      this.showToast(err.message);
+    } finally {
+      submit.disabled = false;
+      submit.textContent = 'Add';
+    }
+  },
+
+  musicCollectionCard(collection) {
+    const wrapper = this.musicEl('div', 'music-collection-card');
+    const card = this.musicCard({
+      image: collection.image_url,
+      title: collection.name,
+      subtitle: this.countLabel(collection.track_count, 'song'),
+      onClick: () => { window.location.hash = `#music/collection-id/${encodeURIComponent(collection.playlist_id)}`; }
+    });
+    const more = this.musicIconButton(`More options for ${collection.name}`, this.musicIcons.more, 'music-collection-more');
+    more.addEventListener('click', () => {
+      document.getElementById('music-playlist-menu-title').textContent = collection.name;
+      const remove = this.musicEl('button', 'music-picker-item', 'Remove from Music');
+      remove.type = 'button';
+      remove.addEventListener('click', () => {
+        this.closePlaylistMenu();
+        this.removeMusicCollection(collection);
+      });
+      document.getElementById('music-playlist-menu-list').replaceChildren(remove);
+      document.getElementById('music-playlist-menu').style.display = 'flex';
+    });
+    wrapper.append(card, more);
+    return wrapper;
+  },
+
+  async removeMusicCollection(collection) {
+    if (!window.confirm(`Remove "${collection.name}" from Music?`)) return;
+    try {
+      await api.unsubscribeYt('playlist', collection.playlist_id);
+      this.ytSubscriptionKeys.delete(`playlist:${collection.playlist_id}`);
+      this.renderMusicRoute(window.location.hash);
+      this.showToast('Removed from Music');
     } catch (err) {
       this.showToast(err.message);
     }
@@ -1854,7 +1925,7 @@ const App = {
   createYtEntityCard(item, kind) {
     const isChannel = kind === 'channel';
     const name = item.name || item.title || 'Untitled';
-    const subtitle = isChannel ? 'Channel' : [item.channel, item.video_count ? `${item.video_count} videos` : ''].filter(Boolean).join(' • ');
+    const subtitle = isChannel ? 'Channel' : [item.channel, item.video_count != null ? this.countLabel(item.video_count, 'video') : ''].filter(Boolean).join(' • ');
     const card = document.createElement('div');
     card.className = 'yt-entity-card';
     card.innerHTML = `
@@ -1901,6 +1972,7 @@ const App = {
     const subscribed = this.isYtSubscribed(entity.kind, entity.id);
     const key = `${entity.kind}:${entity.id}`;
     this.ytActionBtn.disabled = true;
+    if (!subscribed && entity.kind === 'playlist') this.ytActionBtn.textContent = 'Adding...';
     try {
       if (subscribed) {
         await api.unsubscribeYt(entity.kind, entity.id);

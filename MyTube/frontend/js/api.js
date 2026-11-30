@@ -326,6 +326,12 @@ const api = {
     return await res.json();
   },
 
+  async getMusicCollectionById(playlistId) {
+    const res = await this.request(`${API_BASE}/music/collections/by-id/${encodeURIComponent(playlistId)}`);
+    if (!res.ok) throw new Error(`Failed to fetch collection: ${res.statusText}`);
+    return await res.json();
+  },
+
   async getMusicFavorites() {
     const res = await this.request(`${API_BASE}/music/favorites`);
     if (!res.ok) throw new Error(`Failed to fetch favorites: ${res.statusText}`);

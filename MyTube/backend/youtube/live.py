@@ -722,6 +722,25 @@ def search_playlists(q: str) -> dict:
     except HTTPException as e:
         logger.warning("[search] playlist results failed: %s", e.detail)
         return {"playlists": []}
+    counts = {}
+    if any((e or {}).get("playlist_count") is None for e in info.get("entries") or []):
+        try:
+            page, _ = _fetch_page(url)
+            for kind, value in _find(page, {"playlistRenderer", "lockupViewModel"}):
+                if kind == "playlistRenderer":
+                    pid = value.get("playlistId")
+                    text = _text(value.get("videoCountText")) or value.get("videoCount")
+                elif value.get("contentType") == "LOCKUP_CONTENT_TYPE_PLAYLIST":
+                    pid = value.get("contentId")
+                    badges = _find(value.get("contentImage") or {}, {"thumbnailBadgeViewModel"})
+                    text = next((badge.get("text") for _, badge in badges if badge.get("text")), None)
+                else:
+                    continue
+                count = _views(str(text)) if text is not None else None
+                if pid and count is not None:
+                    counts[pid] = count
+        except HTTPException as e:
+            logger.warning("[search] playlist counts failed: %s", e.detail)
     playlists = []
     for e in info.get("entries") or []:
         pid = (e or {}).get("id") or ""
@@ -733,7 +752,7 @@ def search_playlists(q: str) -> dict:
             "title": e.get("title"),
             "channel": e.get("channel") or e.get("uploader"),
             "channel_id": e.get("channel_id") or e.get("uploader_id"),
-            "video_count": e.get("playlist_count"),
+            "video_count": e.get("playlist_count") if e.get("playlist_count") is not None else counts.get(pid),
             "thumbnail": thumbs[-1].get("url") if thumbs else None,
         })
     return {"playlists": playlists}

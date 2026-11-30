@@ -247,6 +247,8 @@ struct MyTubeYouTubeView: View {
             }
 
             Spacer()
+
+            MyTubeSearchButton(text: $searchText, prompt: "Search YouTube")
         }
         .padding(.horizontal, 50)
         .padding(.top, 20)
@@ -503,7 +505,6 @@ struct MyTubeYouTubeView: View {
             }
             .padding(.bottom, 60)
         }
-        .searchable(text: $searchText, prompt: "Search YouTube")
         .onChange(of: searchText) { _, _ in
             scheduleSearch()
         }

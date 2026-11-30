@@ -29,6 +29,7 @@ final class MyTubeMusicPlayer: ObservableObject {
     private(set) var errorMessage: String?
 
     private let player = AVPlayer()
+    private var isUsingFallback = false
     private var endObserver: NSObjectProtocol?
     private var failureObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
@@ -44,6 +45,13 @@ final class MyTubeMusicPlayer: ObservableObject {
         guard tracks.indices.contains(index) else { return }
         queue = tracks
         start(at: index)
+    }
+
+    /// Plays a whole list from the top, or in random order, then carries on to the next track.
+    func play(_ tracks: [MyTubeMusicTrack], shuffled: Bool) {
+        guard !tracks.isEmpty else { return }
+        queue = shuffled ? tracks.shuffled() : tracks
+        start(at: 0)
     }
 
     func togglePlayback() {
@@ -90,13 +98,15 @@ final class MyTubeMusicPlayer: ObservableObject {
         queue = []
     }
 
-    private func start(at index: Int) {
+    private func start(at index: Int, useFallback: Bool = false) {
         let track = queue[index]
         currentIndex = index
         errorMessage = nil
+        isUsingFallback = useFallback
 
-        guard let url = MyTubeClient.shared.resolve(track.streamUrl) else {
-            fail("Couldn't build a stream URL for \(track.title)")
+        let path = useFallback ? Self.fallbackStreamPath(for: track.streamUrl) : track.streamUrl
+        guard let url = MyTubeClient.shared.resolve(path) else {
+            fail("Couldn't build a stream URL for \(track.title)", item: nil)
             return
         }
 
@@ -108,16 +118,16 @@ final class MyTubeMusicPlayer: ObservableObject {
         statusObservation = item.observe(\.status, options: [.new]) { item, _ in
             guard item.status == .failed else { return }
             let message = item.error?.localizedDescription ?? "Playback failed"
-            Task { @MainActor [weak self] in self?.fail(message) }
+            Task { @MainActor [weak self, weak item] in self?.fail(message, item: item) }
         }
         failureObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemFailedToPlayToEndTime,
             object: item,
             queue: .main
-        ) { [weak self] notification in
+        ) { [weak self, weak item] notification in
             let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             let message = error?.localizedDescription ?? "Playback failed"
-            Task { @MainActor [weak self] in self?.fail(message) }
+            Task { @MainActor [weak self] in self?.fail(message, item: item) }
         }
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
@@ -131,11 +141,33 @@ final class MyTubeMusicPlayer: ObservableObject {
         player.play()
         isPlaying = true
 
-        let trackId = track.id
-        Task { try? await MyTubeClient.shared.recordMusicPlay(trackId: trackId) }
+        if !useFallback {
+            let trackId = track.id
+            Task { try? await MyTubeClient.shared.recordMusicPlay(trackId: trackId) }
+        }
     }
 
-    private func fail(_ message: String) {
+    /// The audio-only HLS stream is not accepted by every AVPlayer build (CoreMediaErrorDomain -12642).
+    /// Video playback uses the regular HLS master, so retry through its lowest video rendition and play only the audio.
+    private static func fallbackStreamPath(for streamUrl: String?) -> String? {
+        guard let streamUrl, streamUrl.contains("/audio.m3u8") else { return nil }
+
+        let master = streamUrl.replacingOccurrences(of: "/audio.m3u8", with: "/master.m3u8")
+        return master + (master.contains("?") ? "&" : "?") + "height=144"
+    }
+
+    private func fail(_ message: String, item: AVPlayerItem?) {
+        // Ignore late failures from an item that has already been replaced.
+        if let item, item !== player.currentItem { return }
+
+        if !isUsingFallback,
+           let currentIndex,
+           queue.indices.contains(currentIndex),
+           Self.fallbackStreamPath(for: queue[currentIndex].streamUrl) != nil {
+            start(at: currentIndex, useFallback: true)
+            return
+        }
+
         player.pause()
         isPlaying = false
         errorMessage = message

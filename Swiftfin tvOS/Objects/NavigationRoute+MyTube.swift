@@ -35,4 +35,10 @@ extension NavigationRoute {
             MyTubeMovieDetailView(movie: movie, relatedMovies: relatedMovies)
         }
     }
+
+    static func myTubeMusicDetail(source: MyTubeMusicSource) -> NavigationRoute {
+        NavigationRoute(id: source.routeId) {
+            MyTubeMusicDetailView(source: source)
+        }
+    }
 }

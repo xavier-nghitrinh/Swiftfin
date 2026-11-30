@@ -14,6 +14,9 @@ import SwiftUI
 
 struct MyTubeShowsView: View {
 
+    @Router
+    private var router
+
     let isActive: Bool
 
     init(isActive: Bool = false) {
@@ -32,13 +35,13 @@ struct MyTubeShowsView: View {
     @State
     private var searchText = ""
 
-    /// Title matches across the show shelves, or nil when not searching.
+    /// Title matches across the shows, or nil when not searching.
     private var searchResults: [MyTubeShow]? {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, let home = data else { return nil }
 
         var seen = Set<String>()
-        let all = home.recentlyAdded + home.genres.flatMap(\.shows)
+        let all = home.allShows + home.recentlyAdded + home.genres.flatMap(\.shows)
         return all.filter { $0.title.localizedCaseInsensitiveContains(query) && seen.insert($0.id).inserted }
     }
 
@@ -56,14 +59,88 @@ struct MyTubeShowsView: View {
         isLoading = false
     }
 
+    private var header: some View {
+        HStack(alignment: .center, spacing: 20) {
+            Text("Shows")
+                .font(.title2)
+                .fontWeight(.bold)
+
+            Spacer()
+
+            MyTubeSearchButton(text: $searchText, prompt: "Search shows")
+        }
+        .padding(.horizontal, 50)
+        .padding(.top, 20)
+    }
+
+    private func hero(_ show: MyTubeShow) -> some View {
+        MyTubeFeaturedHero(
+            badge: "Featured Series",
+            badgeTint: .purple.opacity(0.7),
+            title: show.title,
+            placeholderSystemName: "tv",
+            backdropPath: show.backdropUrl ?? show.posterUrl,
+            rating: show.communityRating.flatMap { $0 > 0 ? $0 : nil },
+            metadata: [show.startYear.map(String.init)].compactMap { $0 },
+            genres: Array(show.genres.prefix(3)),
+            overview: show.overview
+        ) {
+            Button {
+                router.route(to: .myTubeShowDetail(show: show))
+            } label: {
+                Label("Episodes & Info", systemImage: "play.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.red)
+        }
+    }
+
+    @ViewBuilder
+    private func content(_ home: MyTubeShowsHome) -> some View {
+        if let featured = home.featured {
+            hero(featured)
+        }
+
+        if !home.continueWatching.isEmpty {
+            MyTubeShelf(title: "Continue Watching") {
+                ForEach(home.continueWatching) { item in
+                    if let episode = item.currentEpisode {
+                        MyTubeVideoCard(video: episode.asVideoItem)
+                            .frame(width: MyTubeTileMetrics.width)
+                    }
+                }
+            }
+        }
+
+        if !home.recentlyAdded.isEmpty {
+            MyTubeShowShelf(title: "Recently Added Series", shows: home.recentlyAdded)
+        }
+
+        ForEach(home.genres) { shelf in
+            if !shelf.shows.isEmpty {
+                MyTubeShowShelf(title: shelf.genre, shows: shelf.shows)
+            }
+        }
+
+        if !home.allShows.isEmpty {
+            MyTubePosterGrid(title: "All TV Series") {
+                ForEach(home.allShows) { show in
+                    MyTubeShowCard(show: show)
+                }
+            }
+        } else if !isLoading, errorMessage == nil {
+            Text("No TV shows found. Sync Jellyfin from the web app to import shows.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 60)
+        }
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 40) {
-                Text("Shows")
-                    .font(.title2)
-                    .fontWeight(.bold)
-                    .padding(.horizontal, 50)
-                    .padding(.top, 20)
+            VStack(alignment: .leading, spacing: 30) {
+                header
 
                 if let errorMessage {
                     VStack(spacing: 12) {
@@ -82,7 +159,7 @@ struct MyTubeShowsView: View {
                     .padding(.vertical, 60)
                 }
 
-                if isLoading {
+                if isLoading, data == nil {
                     HStack {
                         Spacer()
                         ProgressView().scaleEffect(1.2)
@@ -99,46 +176,18 @@ struct MyTubeShowsView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 60)
                     } else {
-                        ShowShelfView(title: "Results", shows: searchResults)
+                        MyTubePosterGrid(title: "Results") {
+                            ForEach(searchResults) { show in
+                                MyTubeShowCard(show: show)
+                            }
+                        }
                     }
                 } else if let home = data {
-                    if !home.continueWatching.isEmpty {
-                        VStack(alignment: .leading, spacing: 16) {
-                            Text("Continue Watching")
-                                .font(.title3)
-                                .fontWeight(.bold)
-                                .padding(.horizontal, 50)
-
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                LazyHStack(spacing: MyTubeTileMetrics.horizontalSpacing) {
-                                    ForEach(home.continueWatching) { item in
-                                        if let episode = item.currentEpisode {
-                                            MyTubeVideoCard(video: episode.asVideoItem)
-                                                .frame(width: MyTubeTileMetrics.width)
-                                        }
-                                    }
-                                }
-                                .padding(.horizontal, 50)
-                                .padding(.vertical, 30)
-                            }
-                            .focusEffectDisabled()
-                        }
-                    }
-
-                    if !home.recentlyAdded.isEmpty {
-                        ShowShelfView(title: "Recently Added", shows: home.recentlyAdded)
-                    }
-
-                    ForEach(home.genres) { shelf in
-                        if !shelf.shows.isEmpty {
-                            ShowShelfView(title: shelf.genre, shows: shelf.shows)
-                        }
-                    }
+                    content(home)
                 }
             }
             .padding(.bottom, 60)
         }
-        .searchable(text: $searchText, prompt: "Search shows")
         .task {
             if data == nil {
                 await loadShows()
@@ -158,59 +207,36 @@ struct MyTubeShowsView: View {
     }
 }
 
-private struct ShowShelfView: View {
+private struct MyTubeShowCard: View {
 
     @Router
     private var router
+
+    let show: MyTubeShow
+
+    var body: some View {
+        MyTubePosterCard(
+            imagePath: show.posterUrl ?? show.backdropUrl,
+            placeholderSystemName: "tv",
+            title: show.title,
+            subtitle: show.startYear.map(String.init),
+            rating: show.communityRating
+        ) {
+            router.route(to: .myTubeShowDetail(show: show))
+        }
+    }
+}
+
+private struct MyTubeShowShelf: View {
 
     let title: String
     let shows: [MyTubeShow]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(title)
-                .font(.title3)
-                .fontWeight(.bold)
-                .padding(.horizontal, 50)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: MyTubeTileMetrics.horizontalSpacing) {
-                    ForEach(shows) { show in
-                        MyTubeTileButton(action: {
-                            router.route(to: .myTubeShowDetail(show: show))
-                        }) { isFocused in
-                            VStack(alignment: .leading, spacing: 8) {
-                                MyTubeArtworkView(
-                                    imagePath: show.backdropUrl ?? show.posterUrl,
-                                    placeholderSystemName: "tv"
-                                )
-                                .aspectRatio(MyTubeTileMetrics.aspectRatio, contentMode: .fit)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: MyTubeTileMetrics.cornerRadius)
-                                        .stroke(isFocused ? Color.white : .clear, lineWidth: MyTubeTileMetrics.focusBorderWidth)
-                                        .allowsHitTesting(false)
-                                }
-
-                                Text(show.title)
-                                    .font(.caption)
-                                    .fontWeight(.semibold)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                                    .foregroundStyle(.primary)
-                                    .frame(height: MyTubeTileMetrics.titleHeight, alignment: .topLeading)
-
-                                Color.clear
-                                    .frame(height: MyTubeTileMetrics.metadataHeight)
-                            }
-                            .frame(width: MyTubeTileMetrics.width, alignment: .leading)
-                        }
-                    }
-                }
-                .padding(.horizontal, 50)
-                .padding(.vertical, 10)
+        MyTubeShelf(title: title) {
+            ForEach(shows) { show in
+                MyTubeShowCard(show: show)
             }
-            .focusEffectDisabled()
         }
     }
 }

@@ -2,6 +2,8 @@
 
 Keeps the `yt_channels`, `yt_playlists`, `yt_videos` and `yt_playlist_items` tables up to date for every channel and playlist that any MyTube user subscribes to (`user_yt_subscriptions`). The Home feed and the Music tab read these tables.
 
+Adding a playlist to Music immediately imports up to 200 accessible entries using flat metadata, without per-video detail requests. The scheduled extractor subsequently refreshes the playlist and fills in missing details.
+
 ## Run
 
 Run from the `MyTube` folder, using the backend virtualenv:

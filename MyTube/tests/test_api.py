@@ -268,7 +268,9 @@ def _seed_yt_playlist(playlist_id, title, video_ids):
             )
         conn.commit()
 
-def test_music_is_limited_to_subscribed_yt_playlists(temp_db):
+def test_music_is_limited_to_subscribed_yt_playlists(temp_db, monkeypatch):
+    from backend.youtube import subscriptions
+    monkeypatch.setattr(subscriptions.extractor, "_sync_playlist", lambda *args: 1)
     _seed_yt_video("m1", YT_ALPHA)
     _seed_yt_video("m2", YT_ALPHA)
     _seed_yt_playlist("PLmusic", "Chill", ["m1"])
@@ -289,6 +291,78 @@ def test_music_is_limited_to_subscribed_yt_playlists(temp_db):
     home = client.get("/api/music/home", headers=headers).json()
     assert [c["name"] for c in home["random_collections"]] == ["Chill"]
     assert [t["track_id"] for t in home["random_tracks"]] == ["m1"]
+
+def test_adding_playlist_imports_tracks_and_removal_is_per_user(temp_db, monkeypatch):
+    from backend.youtube import live
+    calls = []
+
+    def extract(url, **kwargs):
+        calls.append((url, kwargs))
+        return {
+            "title": "Imported", "channel": "Creator",
+            "entries": [
+                {"id": "a1b2c3d4e5f", "title": "First", "channel": "Creator"},
+                {"id": "b1b2c3d4e5f", "title": "Second", "channel": "Creator"},
+            ],
+        }
+
+    monkeypatch.setattr(live, "_extract", extract)
+    first, second = _create_user("First"), _create_user("Second")
+    payload = {"kind": "playlist", "source_id": "PLtest"}
+    assert client.post("/api/yt/subscriptions", json=payload, headers=first).status_code == 201
+    assert len(calls) == 1
+    assert calls[0][1]["playlistend"] == 200
+    collections = client.get("/api/music/collections", headers=first).json()["collections"]
+    assert [(c["playlist_id"], c["name"], c["track_count"]) for c in collections] == [("PLtest", "Imported", 2)]
+    tracks = client.get("/api/music/collections/by-id/PLtest", headers=first).json()["tracks"]
+    assert [t["title"] for t in tracks] == ["First", "Second"]
+    assert client.get("/api/music/collections/by-id/PLtest", headers=second).status_code == 404
+    assert client.post("/api/yt/subscriptions", json=payload, headers=second).status_code == 201
+    assert client.delete("/api/yt/subscriptions/playlist/PLtest", headers=first).status_code == 204
+    assert client.get("/api/music/collections", headers=first).json()["collections"] == []
+    assert len(client.get("/api/music/collections/by-id/PLtest", headers=second).json()["tracks"]) == 2
+
+def test_failed_playlist_import_does_not_create_subscription(temp_db, monkeypatch):
+    from fastapi import HTTPException
+    from backend.youtube import live
+
+    def fail(*args, **kwargs):
+        raise HTTPException(status_code=502, detail="Playlist unavailable")
+
+    monkeypatch.setattr(live, "_extract", fail)
+    headers = _create_user("Ann")
+    response = client.post("/api/yt/subscriptions", json={"kind": "playlist", "source_id": "PLbad"}, headers=headers)
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Playlist unavailable"
+    assert client.get("/api/yt/subscriptions", headers=headers).json() == []
+
+def test_collections_with_same_title_are_distinguished_by_id(temp_db, monkeypatch):
+    from backend.youtube import subscriptions
+    monkeypatch.setattr(subscriptions.extractor, "_sync_playlist", lambda *args: 1)
+    _seed_yt_video("m1", YT_ALPHA)
+    _seed_yt_video("m2", YT_ALPHA)
+    _seed_yt_playlist("PLone", "Same title", ["m1"])
+    _seed_yt_playlist("PLtwo", "Same title", ["m2"])
+    headers = _create_user("Ann")
+    for playlist_id in ("PLone", "PLtwo"):
+        assert client.post("/api/yt/subscriptions", json={"kind": "playlist", "source_id": playlist_id}, headers=headers).status_code == 201
+    for playlist_id, video_id in (("PLone", "m1"), ("PLtwo", "m2")):
+        tracks = client.get(f"/api/music/collections/by-id/{playlist_id}", headers=headers).json()["tracks"]
+        assert [track["track_id"] for track in tracks] == [video_id]
+
+def test_playlist_search_uses_counts_from_result_renderers(monkeypatch):
+    from backend.youtube import live
+    monkeypatch.setattr(live, "_extract", lambda *args, **kwargs: {"entries": [
+        {"id": "PLone", "title": "One"}, {"id": "PLtwo", "title": "Two"},
+        {"id": "PLzero", "title": "Empty", "playlist_count": 0},
+    ]})
+    page = {"items": [
+        {"playlistRenderer": {"playlistId": "PLone", "videoCountText": {"simpleText": "1,234 videos"}}},
+        {"lockupViewModel": {"contentId": "PLtwo", "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                             "contentImage": {"thumbnailBadgeViewModel": {"text": "35 videos"}}}},
+    ]}
+    monkeypatch.setattr(live, "_fetch_page", lambda url: (page, {}))
+    assert [p["video_count"] for p in live.search_playlists("music")["playlists"]] == [1234, 35, 0]
 
 def test_extractor_skips_untitled_unavailable_entries(temp_db):
     from youtube_metadata_extractor import __main__ as extractor

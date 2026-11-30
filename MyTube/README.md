@@ -28,7 +28,8 @@ For Jellyfin credentials, user/library IDs, and migration steps, see [JELLYFIN_S
 2. **YouTube Search, Channels and Playlists:**
    - Search YouTube for videos, channels and playlists from the YouTube tab.
    - The top search box searches the panel you are on: YouTube, Movies and Shows (by title), or Music (songs). Click the microphone beside it to dictate a query: recording stops after 60 seconds or when you click again, and the transcript is added to the box for review. Press Enter to search. Dictation needs HTTPS or localhost in the browser.
-   - Open a channel or playlist to subscribe or unsubscribe. Playlists can also be added to the Music tab as collections.
+   - Open a channel or playlist to subscribe or unsubscribe. Playlists can also be added to Music as collections, or added from Music > Collections by pasting a public YouTube playlist URL. Use a collection's more menu to remove it.
+   - Adding a playlist imports up to 200 accessible videos immediately using flat metadata; the metadata extractor refreshes it later and fills in additional video details. An import failure is reported without adding the collection.
 
 3. **Movies Browser:**
    - Filter chips: `Unwatched` (default) vs `All Videos`, shared with the YouTube Home Feed. Applies to the hero banner and every shelf; Continue Watching is always unwatched.

@@ -2485,6 +2485,27 @@ video {
   width: 100%;
 }
 
+.music-collection-card {
+  position: relative;
+  min-width: 0;
+}
+
+.music-shelf-track .music-collection-card {
+  flex: 0 0 150px;
+  width: 150px;
+}
+
+.music-collection-card .music-card {
+  width: 100%;
+}
+
+.music-collection-more {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  background: var(--bg-card);
+}
+
 /* Artist / collection / playlist cards */
 .music-card {
   -webkit-touch-callout: none;
@@ -3101,6 +3122,11 @@ video {
   }
 
   .music-shelf-track .music-card {
+    flex-basis: 130px;
+    width: 130px;
+  }
+
+  .music-shelf-track .music-collection-card {
     flex-basis: 130px;
     width: 130px;
   }

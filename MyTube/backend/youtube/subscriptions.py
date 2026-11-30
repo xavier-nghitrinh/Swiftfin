@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException
 
 from backend.database import get_db, now_iso
+from youtube_metadata_extractor import __main__ as extractor
 
 KINDS = ("channel", "playlist")
 CHANNEL_ID = re.compile(r"UC[\w-]{22}")
@@ -48,6 +49,10 @@ def subscribe(
 ) -> None:
     validate_source(kind, source_id)
     now = now_iso()
+    if kind == "playlist":
+        with get_db() as conn:
+            extractor._sync_playlist(conn, source_id, extractor.DEFAULT_PLAYLIST_ITEMS, extractor._DetailBudget(0), now)
+            conn.commit()
     with get_db() as conn:
         cursor = conn.cursor()
         if kind == "channel":

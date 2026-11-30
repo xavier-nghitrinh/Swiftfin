@@ -8,11 +8,12 @@
 
 // swiftlint:disable hard_coded_display_string
 
-import FactoryKit
-import JellyfinAPI
 import SwiftUI
 
 struct MyTubeMoviesView: View {
+
+    @Router
+    private var router
 
     @AppStorage("myTubeUnwatchedOnly")
     private var unplayedOnly: Bool = true
@@ -35,13 +36,13 @@ struct MyTubeMoviesView: View {
     @State
     private var searchText = ""
 
-    /// Title matches across every loaded shelf, or nil when not searching.
+    /// Title matches across every loaded movie, or nil when not searching.
     private var searchResults: [MyTubeMovie]? {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, let home = data else { return nil }
 
         var seen = Set<String>()
-        let all = home.continueWatching + home.recentlyAdded + home.genres.flatMap(\.movies)
+        let all = home.allMovies + home.continueWatching + home.recentlyAdded + home.genres.flatMap(\.movies)
         return all.filter { $0.title.localizedCaseInsensitiveContains(query) && seen.insert($0.id).inserted }
     }
 
@@ -59,44 +60,105 @@ struct MyTubeMoviesView: View {
         isLoading = false
     }
 
+    private func filterChip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.callout)
+                .fontWeight(selected ? .bold : .regular)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(selected ? Color.red : Color(white: 0.25))
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 20) {
+            Text("Movies")
+                .font(.title2)
+                .fontWeight(.bold)
+
+            HStack(spacing: 12) {
+                filterChip(title: "Unwatched", selected: unplayedOnly) {
+                    unplayedOnly = true
+                    Task { await loadMovies() }
+                }
+                filterChip(title: "All Videos", selected: !unplayedOnly) {
+                    unplayedOnly = false
+                    Task { await loadMovies() }
+                }
+            }
+
+            Spacer()
+
+            MyTubeSearchButton(text: $searchText, prompt: "Search movies")
+        }
+        .padding(.horizontal, 50)
+        .padding(.top, 20)
+    }
+
+    private func hero(_ movie: MyTubeMovie, related: [MyTubeMovie]) -> some View {
+        MyTubeFeaturedHero(
+            badge: "Featured Movie",
+            badgeTint: .red.opacity(0.7),
+            title: movie.title,
+            placeholderSystemName: "film",
+            backdropPath: movie.backdropUrl ?? movie.posterUrl,
+            rating: movie.communityRating.flatMap { $0 > 0 ? $0 : nil },
+            metadata: [movie.releaseYear.map(String.init), MyTubeFormat.duration(movie.duration)].compactMap { $0 },
+            genres: Array(movie.genres.prefix(3)),
+            overview: movie.overview
+        ) {
+            MyTubeMoviePlayButton(movie: movie)
+
+            Button {
+                router.route(to: .myTubeMovieDetail(movie: movie, relatedMovies: related))
+            } label: {
+                Label("Details", systemImage: "info.circle")
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+
+    @ViewBuilder
+    private func content(_ home: MyTubeMoviesHome) -> some View {
+        if let featured = home.featured {
+            hero(featured, related: home.recentlyAdded)
+        }
+
+        if !home.continueWatching.isEmpty {
+            MyTubeMovieShelf(title: "Continue Watching", movies: home.continueWatching)
+        }
+
+        if !home.recentlyAdded.isEmpty {
+            MyTubeMovieShelf(title: "Recently Added Movies", movies: home.recentlyAdded)
+        }
+
+        ForEach(home.genres) { shelf in
+            if !shelf.movies.isEmpty {
+                MyTubeMovieShelf(title: shelf.genre, movies: shelf.movies)
+            }
+        }
+
+        if !home.allMovies.isEmpty {
+            MyTubePosterGrid(title: "All Movies") {
+                ForEach(home.allMovies) { movie in
+                    MyTubeMovieCard(movie: movie, related: [])
+                }
+            }
+        } else if !isLoading, errorMessage == nil {
+            Text("No movies found. Sync Jellyfin from the web app to import movies.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 60)
+        }
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 40) {
-                HStack(alignment: .center, spacing: 20) {
-                    Text("Movies")
-                        .font(.title2)
-                        .fontWeight(.bold)
-
-                    HStack(spacing: 12) {
-                        Button {
-                            unplayedOnly = true
-                            Task { await loadMovies() }
-                        } label: {
-                            Text("Unwatched")
-                                .font(.callout)
-                                .fontWeight(unplayedOnly ? .bold : .regular)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 8)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(unplayedOnly ? Color.red : Color(white: 0.25))
-
-                        Button {
-                            unplayedOnly = false
-                            Task { await loadMovies() }
-                        } label: {
-                            Text("All Videos")
-                                .font(.callout)
-                                .fontWeight(!unplayedOnly ? .bold : .regular)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 8)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(!unplayedOnly ? Color.red : Color(white: 0.25))
-                    }
-                }
-                .padding(.horizontal, 50)
-                .padding(.top, 20)
+            VStack(alignment: .leading, spacing: 30) {
+                header
 
                 if let errorMessage {
                     VStack(spacing: 12) {
@@ -115,7 +177,7 @@ struct MyTubeMoviesView: View {
                     .padding(.vertical, 60)
                 }
 
-                if isLoading {
+                if isLoading, data == nil {
                     HStack {
                         Spacer()
                         ProgressView().scaleEffect(1.2)
@@ -132,27 +194,18 @@ struct MyTubeMoviesView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 60)
                     } else {
-                        MovieShelfView(title: "Results", movies: searchResults)
-                    }
-                } else if let home = data {
-                    if !home.continueWatching.isEmpty {
-                        MovieShelfView(title: "Continue Watching", movies: home.continueWatching)
-                    }
-
-                    if !home.recentlyAdded.isEmpty {
-                        MovieShelfView(title: "Recently Added", movies: home.recentlyAdded)
-                    }
-
-                    ForEach(home.genres) { shelf in
-                        if !shelf.movies.isEmpty {
-                            MovieShelfView(title: shelf.genre, movies: shelf.movies)
+                        MyTubePosterGrid(title: "Results") {
+                            ForEach(searchResults) { movie in
+                                MyTubeMovieCard(movie: movie, related: [])
+                            }
                         }
                     }
+                } else if let home = data {
+                    content(home)
                 }
             }
             .padding(.bottom, 60)
         }
-        .searchable(text: $searchText, prompt: "Search movies")
         .task {
             if data == nil {
                 await loadMovies()
@@ -172,75 +225,60 @@ struct MyTubeMoviesView: View {
     }
 }
 
-private struct MovieShelfView: View {
+struct MyTubeMovieCard: View {
 
     @Router
     private var router
+
+    let movie: MyTubeMovie
+    let related: [MyTubeMovie]
+
+    private var subtitle: String {
+        [movie.releaseYear.map(String.init), MyTubeFormat.duration(movie.duration)]
+            .compactMap { $0 }
+            .joined(separator: " • ")
+    }
+
+    private var progress: Double {
+        movie.duration > 0 ? movie.playbackPosition / movie.duration : 0
+    }
+
+    var body: some View {
+        MyTubePosterCard(
+            imagePath: movie.posterUrl ?? movie.backdropUrl,
+            placeholderSystemName: "film",
+            title: movie.title,
+            subtitle: subtitle,
+            rating: movie.communityRating,
+            watched: movie.watched,
+            progress: progress
+        ) {
+            router.route(to: .myTubeMovieDetail(movie: movie, relatedMovies: related))
+        }
+    }
+}
+
+private struct MyTubeMovieShelf: View {
 
     let title: String
     let movies: [MyTubeMovie]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(title)
-                .font(.title3)
-                .fontWeight(.bold)
-                .padding(.horizontal, 50)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: MyTubeTileMetrics.horizontalSpacing) {
-                    ForEach(movies) { movie in
-                        MyTubeTileButton(action: {
-                            router.route(to: .myTubeMovieDetail(movie: movie, relatedMovies: movies))
-                        }) { isFocused in
-                            VStack(alignment: .leading, spacing: 8) {
-                                MyTubeThumbnailView(video: movie.asVideoItem, isFocused: isFocused)
-
-                                Text(movie.title)
-                                    .font(.caption)
-                                    .fontWeight(.semibold)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                                    .foregroundStyle(.primary)
-                                    .frame(height: MyTubeTileMetrics.titleHeight, alignment: .topLeading)
-
-                                HStack(spacing: 8) {
-                                    if let releaseYear = movie.releaseYear {
-                                        Text(String(releaseYear))
-                                    }
-                                }
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .frame(height: MyTubeTileMetrics.metadataHeight, alignment: .topLeading)
-                            }
-                            .frame(width: MyTubeTileMetrics.width, alignment: .leading)
-                        }
-                    }
-                }
-                .padding(.horizontal, 50)
-                .padding(.vertical, 30)
+        MyTubeShelf(title: title) {
+            ForEach(movies) { movie in
+                MyTubeMovieCard(movie: movie, related: movies)
             }
-            .focusEffectDisabled()
         }
     }
 }
 
 struct MyTubeMovieDetailView: View {
 
-    @Injected(\.currentUserSession)
-    private var userSession
-
-    @PlayMedia
-    private var playMedia
-
     let movie: MyTubeMovie
     let relatedMovies: [MyTubeMovie]
 
     @State
     private var movieDetail: MyTubeMovie?
-
-    @State
-    private var isLoading = false
 
     @State
     private var isUpdatingStatus = false
@@ -266,35 +304,6 @@ struct MyTubeMovieDetailView: View {
             movieDetail = try await MyTubeClient.shared.getMovieDetail(movieId: movie.movieId)
         } catch {
             detailError = error.localizedDescription
-        }
-    }
-
-    private func play() {
-        guard !isLoading else { return }
-        guard let userSession else {
-            actionError = MyTubeError.noActiveServer.localizedDescription
-            return
-        }
-        isLoading = true
-
-        Task { @MainActor in
-            defer { isLoading = false }
-            do {
-                let video = displayMovie.asVideoItem
-                let entry = try await userSession.getFullItem(id: video.jellyfinItemId)
-                var configuration = MediaPlaybackConfiguration()
-                if video.playbackPosition > 0, !video.watched {
-                    configuration.startSeconds = .seconds(video.playbackPosition)
-                }
-
-                let snapshot = entry.snapshot
-                let fallbackDuration = Double(snapshot.runTimeTicks ?? 0) / 10_000_000.0
-                let duration = video.duration > 0 ? video.duration : fallbackDuration
-                MyTubePlaybackTracker.shared.startTracking(videoId: video.videoId, duration: duration)
-                playMedia(intent: PlaybackIntent(item: snapshot, configuration: configuration))
-            } catch {
-                actionError = error.localizedDescription
-            }
         }
     }
 
@@ -340,17 +349,7 @@ struct MyTubeMovieDetailView: View {
                     genres: Array(displayMovie.genres.prefix(3)),
                     overview: displayMovie.overview
                 ) {
-                    Button(action: play) {
-                        Label(
-                            isLoading
-                                ? "Loading..."
-                                : (displayMovie.playbackPosition > 15 && !displayMovie.watched ? "Resume" : "Play"),
-                            systemImage: "play.fill"
-                        )
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .disabled(isLoading)
+                    MyTubeMoviePlayButton(movie: displayMovie)
 
                     Button(action: toggleWatched) {
                         Label(
@@ -370,7 +369,11 @@ struct MyTubeMovieDetailView: View {
                 }
 
                 if !recommendations.isEmpty {
-                    MovieShelfView(title: "More Like This", movies: recommendations)
+                    MyTubeShelf(title: "More Like This") {
+                        ForEach(recommendations) { recommendation in
+                            MyTubeMovieCard(movie: recommendation, related: recommendations)
+                        }
+                    }
                 }
             }
             .padding(.bottom, 60)

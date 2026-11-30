@@ -345,6 +345,13 @@ def get_music_artist(artist: str, user: Dict[str, Any] = Depends(get_current_use
 def list_music_collections(user: Dict[str, Any] = Depends(get_current_user)):
     return {"collections": MusicService.get_collections(user["user_id"])}
 
+@app.get("/api/music/collections/by-id/{playlist_id}")
+def get_music_collection_by_id(playlist_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    collection = MusicService.get_collection_by_id(user["user_id"], playlist_id)
+    if collection is None:
+        raise HTTPException(status_code=404, detail="Collection not found")
+    return collection
+
 @app.get("/api/music/collections/{collection:path}")
 def get_music_collection(collection: str, user: Dict[str, Any] = Depends(get_current_user)):
     tracks = MusicService.get_collection_tracks(user["user_id"], collection)
