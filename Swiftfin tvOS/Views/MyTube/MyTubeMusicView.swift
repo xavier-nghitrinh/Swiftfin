@@ -763,6 +763,11 @@ private struct MyTubeMusicTransportButtons: View {
     }
 }
 
+private enum MyTubeNowPlayingFocus: Hashable {
+
+    case generateLyrics
+}
+
 /// The full-screen player: blank top, scrolling lyrics, and a dancing waveform tinted from the song's thumbnail.
 /// The bottom bar stays visible underneath. Menu hides this cover.
 private struct MyTubeNowPlayingOverlay: View {
@@ -774,7 +779,7 @@ private struct MyTubeNowPlayingOverlay: View {
     private var palette = MyTubeThumbnailPalette()
 
     @FocusState
-    private var hasFocus: Bool
+    private var focusedControl: MyTubeNowPlayingFocus?
 
     var body: some View {
         GeometryReader { geometry in
@@ -784,7 +789,7 @@ private struct MyTubeNowPlayingOverlay: View {
                 Color.clear
                     .frame(height: unit)
 
-                MyTubeLyricsPane()
+                MyTubeLyricsPane(focus: $focusedControl)
                     .frame(maxWidth: 1200)
                     .frame(height: unit * 5)
 
@@ -810,12 +815,12 @@ private struct MyTubeNowPlayingOverlay: View {
             }
             .ignoresSafeArea()
         }
-        // Takes focus when shown, so Menu is handled here rather than by the navigation stack or tab bar.
+        // Keeps a focusable view so Menu is handled here rather than by the navigation stack or tab bar.
+        // Focus goes to the AI button when it is on screen, so the remote can reach it.
         .focusable()
-        .focused($hasFocus)
         .focusEffectDisabled()
+        .defaultFocus($focusedControl, .generateLyrics)
         .onAppear {
-            hasFocus = true
             // Stops tvOS starting the screensaver while lyrics and the waveform are on screen.
             UIApplication.shared.isIdleTimerDisabled = true
         }
@@ -843,6 +848,8 @@ private struct MyTubeLyricsPane: View {
         case missing(String?)
         case generating
     }
+
+    var focus: FocusState<MyTubeNowPlayingFocus?>.Binding
 
     @ObservedObject
     private var player = MyTubeMusicPlayer.shared
@@ -928,6 +935,7 @@ private struct MyTubeLyricsPane: View {
                 Text("Generate lyrics with AI")
             }
             .buttonStyle(MyTubeCompactButtonStyle())
+            .focused(focus, equals: .generateLyrics)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
