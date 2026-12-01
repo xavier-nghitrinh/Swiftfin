@@ -20,6 +20,7 @@ from backend.jellyfin_client import JellyfinClient
 from backend.user_service import UserService
 import backend.playback_service as playback_service
 import backend.synthesis_service as synthesis_service
+import backend.lyrics_service as lyrics_service
 from backend.synthesis_service import vtt_to_transcript
 
 client = TestClient(app)
@@ -254,6 +255,78 @@ def test_home_feed_only_lists_subscribed_yt_channels(temp_db):
     assert resp.status_code == 201, resp.text
     items = client.get("/api/home", headers=headers).json()["items"]
     assert [item["video_id"] for item in items] == ["a1"]
+
+def test_extract_words_reads_word_timings_and_skips_other_annotations():
+    response = {
+        "outputs": [{"content": [
+            {"type": "word_info", "text": "ơi", "start_offset": "12.45s", "end_offset": "12.8s"},
+            {"type": "word_info", "text": "Em", "start_offset": "12.1s", "end_offset": "12.4s"},
+            {"type": "speaker_info", "text": "x", "start_offset": "0s", "end_offset": "1s"},
+            {"type": "word_info", "text": "", "start_offset": "13s", "end_offset": "13.1s"},
+        ]}]
+    }
+    assert lyrics_service.extract_words(response) == [
+        {"text": "Em", "start": 12.1, "end": 12.4},
+        {"text": "ơi", "start": 12.45, "end": 12.8},
+    ]
+
+def test_group_words_splits_on_pause_and_after_twelve_words():
+    words = [{"text": "Em", "start": 12.1, "end": 12.4}, {"text": "ơi", "start": 12.45, "end": 12.8},
+             {"text": "Hà", "start": 13.9, "end": 14.2}]
+    assert lyrics_service.group_words(words) == [
+        {"time": 12.1, "text": "Em ơi"},
+        {"time": 13.9, "text": "Hà"},
+    ]
+
+    dense = [{"text": f"w{i}", "start": i * 0.2, "end": i * 0.2 + 0.1} for i in range(13)]
+    lines = lyrics_service.group_words(dense)
+    assert [len(line["text"].split()) for line in lines] == [12, 1]
+
+def test_saved_lyrics_are_served_without_calling_lrclib(temp_db, monkeypatch):
+    from backend.youtube import subscriptions
+    monkeypatch.setattr(subscriptions.extractor, "_sync_playlist", lambda *args: 1)
+    _seed_yt_video("m1", YT_ALPHA)
+    _seed_yt_playlist("PLmusic", "Chill", ["m1"])
+    headers = _create_user("Cy")
+    assert client.post("/api/yt/subscriptions", json={"kind": "playlist", "source_id": "PLmusic"}, headers=headers).status_code == 201
+
+    lyrics = {"lines": [{"time": 12.1, "text": "Em ơi"}]}
+    lyrics_service.save_lyrics("m1", "ai", lyrics)
+    monkeypatch.setattr(lyrics_service, "fetch_lrclib", lambda track: pytest.fail("LRCLIB should not be called"))
+
+    resp = client.get("/api/music/tracks/m1/lyrics", headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"source": "ai", "lyrics": lyrics}
+
+class _FakeLrclibResponse:
+    def __init__(self, status_code, body):
+        self.status_code = status_code
+        self._body = body
+
+    def json(self):
+        return self._body
+
+def test_static_lrclib_text_is_not_saved_so_ai_stays_available(temp_db, monkeypatch):
+    track = {"track_id": "m1", "title": "Song", "artist": "Artist", "duration": 200}
+    static_item = {"plainLyrics": "Just static words", "syncedLyrics": None, "duration": 200}
+
+    def fake_get(url, **kwargs):
+        return _FakeLrclibResponse(200, static_item if url.endswith("/get") else [static_item])
+
+    monkeypatch.setattr(lyrics_service.requests, "get", fake_get)
+
+    assert lyrics_service.find_lyrics(track) == {"source": None, "lyrics": None}
+    assert lyrics_service.get_stored_lyrics("m1") is None
+
+def test_stored_static_row_does_not_block_timed_lrclib_match(temp_db, monkeypatch):
+    track = {"track_id": "m1", "title": "Song", "artist": "Artist", "duration": 200}
+    lyrics_service.save_lyrics("m1", "lrclib", {"plain": "Old static row"})
+    synced_item = {"syncedLyrics": "[00:12.10] Em ơi", "duration": 200}
+    monkeypatch.setattr(lyrics_service.requests, "get", lambda url, **kwargs: _FakeLrclibResponse(200, synced_item))
+
+    result = lyrics_service.find_lyrics(track)
+    assert result["source"] == "lrclib"
+    assert result["lyrics"] == {"lines": [{"time": 12.1, "text": "Em ơi"}]}
 
 def _seed_yt_playlist(playlist_id, title, video_ids):
     with get_db() as conn:

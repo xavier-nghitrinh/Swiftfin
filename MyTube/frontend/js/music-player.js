@@ -4,8 +4,6 @@
  * Uses its own <audio> element, separate from the video Player.
  */
 
-const LRCLIB_API = 'https://lrclib.net/api';
-
 const MusicPlayer = {
   audio: null,
   seekStepSeconds: 10,
@@ -27,7 +25,7 @@ const MusicPlayer = {
   lyricsData: null, // Parsed result for the current track: { lines } | { plain } | { instrumental }
   lyricsRows: [],
   lyricsActive: -1,
-  lyricsCache: new Map(), // Key: artist|title|duration. Value: parsed result, or null when nothing was found
+  lyricsCache: new Map(), // Key: track_id. Value: lyrics payload, or null when the track has none yet
 
   init() {
     this.audio = new Audio();
@@ -425,7 +423,7 @@ const MusicPlayer = {
   },
 
   // =========================================================
-  // Lyrics (LRCLIB, synced when available)
+  // Lyrics (saved per track, from LRCLIB or AI; synced when available)
   // =========================================================
   toggleLyrics() {
     this.lyricsVisible = !this.lyricsVisible;
@@ -443,10 +441,6 @@ const MusicPlayer = {
     if (this.lyricsVisible) this.loadLyrics();
   },
 
-  lyricsKey(track) {
-    return `${track.artist || ''}|${track.title}|${Math.round(track.duration || 0)}`;
-  },
-
   async loadLyrics() {
     const track = this.current();
     if (!track) return;
@@ -454,84 +448,81 @@ const MusicPlayer = {
     this.lyricsRows = [];
     this.showLyricsMessage('Loading lyrics...');
 
-    const key = this.lyricsKey(track);
-    let result = this.lyricsCache.get(key);
-    if (result === undefined) {
+    let result;
+    if (this.lyricsCache.has(track.track_id)) {
+      result = this.lyricsCache.get(track.track_id);
+    } else {
       try {
-        result = await this.fetchLyrics(track);
+        ({ lyrics: result } = await api.getMusicLyrics(track.track_id));
       } catch (err) {
         console.warn('Failed to load lyrics:', err);
-        if (token === this.lyricsToken) this.showLyricsMessage("Couldn't load lyrics. Try again later.");
+        if (token === this.lyricsToken) {
+          this.showLyricsMessage("Couldn't load lyrics. Try again later.", { label: 'Retry', onClick: () => this.loadLyrics() });
+        }
         return;
       }
-      if (this.lyricsCache.size >= 200) this.lyricsCache.delete(this.lyricsCache.keys().next().value);
-      this.lyricsCache.set(key, result);
+      this.cacheLyrics(track.track_id, result);
     }
     if (token !== this.lyricsToken) return;
+    this.showLyricsResult(result);
+  },
 
+  async generateLyrics() {
+    const track = this.current();
+    if (!track) return;
+    const token = this.lyricsToken;
+    this.lyricsRows = [];
+    this.showLyricsMessage('Generating lyrics with AI. This can take a few minutes.');
+
+    try {
+      const { lyrics } = await api.generateMusicLyrics(track.track_id);
+      this.cacheLyrics(track.track_id, lyrics);
+      if (token === this.lyricsToken) this.showLyricsResult(lyrics);
+    } catch (err) {
+      console.warn('Failed to generate lyrics:', err);
+      if (token === this.lyricsToken) {
+        this.showLyricsMessage(err.message, { label: 'Try again', onClick: () => this.generateLyrics() });
+      }
+    }
+  },
+
+  cacheLyrics(trackId, result) {
+    if (this.lyricsCache.size >= 200 && !this.lyricsCache.has(trackId)) {
+      this.lyricsCache.delete(this.lyricsCache.keys().next().value);
+    }
+    this.lyricsCache.set(trackId, result);
+  },
+
+  showLyricsResult(result) {
     this.lyricsData = result;
     this.lyricsActive = -1;
     this.showLyrics(result);
     this.updateLyricsHighlight();
   },
 
-  async fetchLyrics(track) {
-    const duration = Math.round(track.duration || 0);
-    // Exact match first: LRCLIB needs the duration to pick the right version of a song
-    if (track.artist && duration > 0) {
-      const params = new URLSearchParams({ track_name: track.title, artist_name: track.artist, duration: String(duration) });
-      const res = await fetch(`${LRCLIB_API}/get?${params}`);
-      if (res.ok) {
-        const picked = this.pickLyrics(await res.json());
-        if (picked) return picked;
-      } else if (res.status !== 404) {
-        throw new Error(`LRCLIB returned ${res.status}`);
-      }
-    }
-
-    const params = new URLSearchParams({ track_name: track.title });
-    if (track.artist) params.set('artist_name', track.artist);
-    const res = await fetch(`${LRCLIB_API}/search?${params}`);
-    if (!res.ok) throw new Error(`LRCLIB returned ${res.status}`);
-    const results = await res.json();
-    const candidates = duration > 0 ? results.filter((item) => Math.abs(item.duration - duration) <= 3) : results;
-    return candidates.map((item) => this.pickLyrics(item)).find(Boolean) || null;
-  },
-
-  pickLyrics(item) {
-    if (item.instrumental) return { instrumental: true };
-    const lines = item.syncedLyrics ? this.parseLrc(item.syncedLyrics) : [];
-    if (lines.length) return { lines };
-    if (item.plainLyrics) return { plain: item.plainLyrics };
-    return null;
-  },
-
-  parseLrc(text) {
-    const lines = [];
-    const tagPattern = /\[(\d+):(\d{1,2}(?:\.\d+)?)\]/g;
-    text.split(/\r?\n/).forEach((raw) => {
-      const tags = [...raw.matchAll(tagPattern)];
-      if (!tags.length) return;
-      const last = tags[tags.length - 1];
-      const content = raw.slice(last.index + last[0].length).trim();
-      tags.forEach((tag) => {
-        lines.push({ time: Number(tag[1]) * 60 + Number(tag[2]), text: content });
-      });
-    });
-    return lines.sort((a, b) => a.time - b.time);
-  },
-
-  showLyricsMessage(text) {
+  showLyricsMessage(text, action = null) {
+    const nodes = [];
     const message = document.createElement('div');
     message.className = 'music-lyric-message';
     message.textContent = text;
-    document.getElementById('music-now-lyrics').replaceChildren(message);
+    nodes.push(message);
+    if (action) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'music-lyric-action';
+      button.textContent = action.label;
+      button.addEventListener('click', action.onClick);
+      nodes.push(button);
+    }
+    document.getElementById('music-now-lyrics').replaceChildren(...nodes);
   },
 
   showLyrics(result) {
     const panel = document.getElementById('music-now-lyrics');
     this.lyricsRows = [];
-    if (!result) return this.showLyricsMessage('No lyrics found for this track');
+    if (!result) {
+      return this.showLyricsMessage('No synced lyrics found for this track', { label: 'Generate lyrics with AI', onClick: () => this.generateLyrics() });
+    }
     if (result.instrumental) return this.showLyricsMessage('Instrumental');
     if (result.plain) {
       const plain = document.createElement('div');
@@ -681,12 +672,14 @@ const MusicPlayer = {
     this.queueVisible = false;
     document.getElementById('music-now').style.display = 'none';
     document.getElementById('music-now-body').style.display = '';
+    document.getElementById('music-now-footer').style.display = '';
     document.getElementById('music-queue').style.display = 'none';
   },
 
   toggleQueue() {
     this.queueVisible = !this.queueVisible;
     document.getElementById('music-now-body').style.display = this.queueVisible ? 'none' : '';
+    document.getElementById('music-now-footer').style.display = this.queueVisible ? 'none' : '';
     document.getElementById('music-queue').style.display = this.queueVisible ? 'block' : 'none';
     this.renderQueue();
   },

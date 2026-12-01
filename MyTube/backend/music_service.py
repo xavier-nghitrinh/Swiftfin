@@ -226,6 +226,15 @@ class MusicService:
             ).fetchone() is not None
 
     @staticmethod
+    def get_track(user_id: str, track_id: str) -> Optional[Dict[str, Any]]:
+        with get_db() as conn:
+            row = conn.execute(
+                f"SELECT t.track_id, t.title, t.artist, t.duration FROM ({_LIBRARY_SOURCE}) t WHERE t.track_id = ?",
+                (user_id, track_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+    @staticmethod
     def set_favorite(user_id: str, track_id: str, favorite: bool) -> None:
         now = now_iso()
         with get_db() as conn:

@@ -936,6 +936,26 @@ def audio_selection(video_id: str, audio: str | None) -> dict:
     return _audio_format(formats, audio)
 
 
+def download_audio(video_id: str, dest_dir: str) -> str:
+    """Download the best audio-only stream into dest_dir and return the file path.
+    yt-dlp rewrites the cookie file it is given, so the download works on a private copy of the jar.
+    That keeps the shared _jar_lock free during a download that can take minutes."""
+    check_ids(video_id)
+    opts = {
+        "quiet": True,
+        "noplaylist": True,
+        "format": "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
+        "outtmpl": os.path.join(dest_dir, "audio.%(ext)s"),
+    }
+    if HAS_COOKIES:
+        opts["cookiefile"] = os.path.join(dest_dir, "cookies.txt")
+        with _jar_lock:
+            shutil.copyfile(COOKIE_JAR, opts["cookiefile"])
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True) or {}
+        return ydl.prepare_filename(info)
+
+
 def _audio_format(formats: list[dict], audio: str | None) -> dict:
     wanted = audio or _default_audio_id(_audio_tracks(formats))
     audio_fmt = next((f for f in formats if _is_audio_only(f) and f["format_id"] == wanted), None)

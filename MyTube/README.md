@@ -54,6 +54,11 @@ For Jellyfin credentials, user/library IDs, and migration steps, see [JELLYFIN_S
    - Each user has their own watch progress and resume positions for YouTube videos, movies and episodes.
    - Channel and playlist subscriptions are per user; the home feed only shows videos from what you subscribe to. Search covers all of YouTube. Movies and shows are shared.
 
+6. **Music Lyrics:**
+   - The now-playing lyrics panel looks up each track in order: saved lyrics on the server, then LRCLIB (timestamped lyrics only; static text is ignored). A match is saved so later plays skip the lookup. If neither has timed lyrics, the panel offers AI generation. Lyrics are shared by all users, keyed by the track's YouTube ID.
+   - If neither source has lyrics, **Generate lyrics with AI** downloads the track's audio with yt-dlp, transcribes it with Google Gemini (`GEMINI_TRANSCRIBE_MODEL`, default `gemini-3.5-transcribe`) using verbatim word timestamps, groups words into lines at pauses longer than 0.8 seconds, and lets `GEMINI_MODEL` clean up the wording. Generation can take several minutes. The result is saved and shown. Tracks longer than 30 minutes are not supported by the transcription model.
+   - Uses `GEMINI_API_KEY` like the other AI features.
+
 ---
 
 ## How to Run

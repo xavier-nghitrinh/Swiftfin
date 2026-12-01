@@ -353,6 +353,20 @@ const api = {
     if (!res.ok) throw new Error(`Failed to record play: ${res.statusText}`);
   },
 
+  async getMusicLyrics(trackId) {
+    const res = await this.request(`${API_BASE}/music/tracks/${encodeURIComponent(trackId)}/lyrics`);
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof body.detail === 'string' ? body.detail : `Failed to load lyrics: ${res.statusText}`);
+    return body;
+  },
+
+  async generateMusicLyrics(trackId) {
+    const res = await this.request(`${API_BASE}/music/tracks/${encodeURIComponent(trackId)}/lyrics/generate`, { method: 'POST' });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof body.detail === 'string' ? body.detail : `AI lyrics failed: ${res.statusText}`);
+    return body;
+  },
+
   async getMusicPlaylists() {
     const res = await this.request(`${API_BASE}/music/playlists`);
     if (!res.ok) throw new Error(`Failed to fetch playlists: ${res.statusText}`);

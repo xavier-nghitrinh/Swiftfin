@@ -831,21 +831,33 @@ private struct MyTubeNowPlayingOverlay: View {
     }
 }
 
-/// Lyrics for the current song, or nothing at all when there are none.
+/// Lyrics for the current song. The server checks saved lyrics and LRCLIB; when neither has them,
+/// the user can generate them with AI.
 private struct MyTubeLyricsPane: View {
+
+    private enum Status {
+
+        case loading
+        case ready(MyTubeLyrics)
+        /// Carries the lookup error, if the lookup failed rather than finding nothing.
+        case missing(String?)
+        case generating
+    }
 
     @ObservedObject
     private var player = MyTubeMusicPlayer.shared
 
     @State
-    private var lyrics: MyTubeLyrics?
+    private var status: Status = .loading
 
     var body: some View {
         Group {
-            switch lyrics {
-            case let .synced(lines):
+            switch status {
+            case .loading, .ready(.instrumental):
+                Color.clear
+            case let .ready(.synced(lines)):
                 MyTubeSyncedLyrics(lines: lines, clock: player.clock)
-            case let .plain(text):
+            case let .ready(.plain(text)):
                 ScrollView {
                     // Each paragraph can take focus, which lets the remote scroll the text.
                     VStack(spacing: 28) {
@@ -859,17 +871,79 @@ private struct MyTubeLyricsPane: View {
                     }
                     .padding(.vertical, 40)
                 }
-            case .instrumental, nil:
-                Color.clear
+            case let .missing(error):
+                missingContent(error)
+            case .generating:
+                VStack(spacing: 20) {
+                    ProgressView()
+
+                    Text("Generating lyrics with AI")
+                        .font(.system(size: 30))
+
+                    Text("This can take a few minutes.")
+                        .font(.system(size: 24))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task(id: player.currentTrack?.id) {
-            lyrics = nil
+            status = .loading
             guard let track = player.currentTrack else { return }
 
-            let result = try? await MyTubeLyricsLoader.shared.lyrics(for: track)
-            guard !Task.isCancelled else { return }
-            lyrics = result
+            do {
+                let lyrics = try await MyTubeClient.shared.getMusicLyrics(trackId: track.id)
+                guard !Task.isCancelled else { return }
+
+                if let lyrics {
+                    status = .ready(lyrics)
+                } else {
+                    status = .missing(nil)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                status = .missing(error.localizedDescription)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func missingContent(_ error: String?) -> some View {
+        VStack(spacing: 28) {
+            Text("No lyrics found")
+                .font(.system(size: 30))
+                .foregroundStyle(.secondary)
+
+            if let error {
+                Text(error)
+                    .font(.system(size: 22))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
+            Button {
+                guard let track = player.currentTrack else { return }
+                Task { await generate(for: track) }
+            } label: {
+                Text("Generate lyrics with AI")
+            }
+            .buttonStyle(MyTubeCompactButtonStyle())
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// Runs to completion even if the song changes, since the server saves the result for later.
+    /// Only the song still playing gets the result on screen.
+    private func generate(for track: MyTubeMusicTrack) async {
+        status = .generating
+
+        do {
+            let lyrics = try await MyTubeClient.shared.generateMusicLyrics(trackId: track.id)
+            guard player.currentTrack?.id == track.id else { return }
+            status = .ready(lyrics)
+        } catch {
+            guard player.currentTrack?.id == track.id else { return }
+            status = .missing(error.localizedDescription)
         }
     }
 

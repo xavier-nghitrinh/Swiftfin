@@ -18,6 +18,7 @@ from backend.shows_service import ShowsService
 from backend.user_service import UserService
 from backend.jellyfin_client import jellyfin
 from backend.synthesis_service import SynthesisError, ask_video_question, load_video_ai, synthesize_subtitle, transcribe_audio
+from backend.lyrics_service import find_lyrics, generate_lyrics
 from backend.youtube.router import build_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -377,6 +378,25 @@ def record_music_play(track_id: str, user: Dict[str, Any] = Depends(get_current_
         raise HTTPException(status_code=404, detail="Track not found")
     MusicService.record_play(user["user_id"], track_id)
     return {"status": "ok"}
+
+@app.get("/api/music/tracks/{track_id}/lyrics")
+def get_music_lyrics(track_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    """Lyrics saved for this track, else LRCLIB's synced lyrics. Returns null lyrics when neither exists."""
+    track = MusicService.get_track(user["user_id"], track_id)
+    if track is None:
+        raise HTTPException(status_code=404, detail="Track not found")
+    return find_lyrics(track)
+
+@app.post("/api/music/tracks/{track_id}/lyrics/generate")
+def generate_music_lyrics(track_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    """Create timed lyrics from the track audio with AI, then save them for every user. Takes minutes."""
+    track = MusicService.get_track(user["user_id"], track_id)
+    if track is None:
+        raise HTTPException(status_code=404, detail="Track not found")
+    try:
+        return generate_lyrics(track)
+    except SynthesisError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
 @app.get("/api/music/playlists")
 def list_music_playlists(user: Dict[str, Any] = Depends(get_current_user)):

@@ -38,6 +38,8 @@ JELLYFIN_SHOWS_LIBRARY_ID = os.environ.get("JELLYFIN_SHOWS_LIBRARY_ID", "a656b90
 # Google AI Studio (Gemini) for AI subtitle synthesis. The key is read from the environment only; never commit it.
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+# Speech-to-text model with word-level timestamps, used by AI lyrics generation for music tracks.
+GEMINI_TRANSCRIBE_MODEL = os.environ.get("GEMINI_TRANSCRIBE_MODEL", "gemini-3.5-transcribe")
 
 
 # Lifecycle & Business Rules

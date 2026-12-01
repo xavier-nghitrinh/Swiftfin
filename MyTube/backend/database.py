@@ -253,6 +253,16 @@ def init_db():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_user_ai_messages_chat ON user_ai_messages (user_id, media_id, message_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_user_ai_messages_media ON user_ai_messages (media_id)")
 
+        # Lyrics are shared by every user for a track. source is 'lrclib' or 'ai'; payload is JSON {lines} | {instrumental}; static-text LRCLIB results are never stored
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS track_lyrics (
+                track_id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+
         conn.commit()
 
 @contextmanager

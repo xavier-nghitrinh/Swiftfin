@@ -40,6 +40,9 @@ final class MyTubeClient {
 
     private let session: URLSession
 
+    /// AI lyrics generation takes minutes, which is longer than the resource timeout of `session`.
+    private let longSession: URLSession
+
     private(set) var userId: String?
 
     private init() {
@@ -47,6 +50,11 @@ final class MyTubeClient {
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
         self.session = URLSession(configuration: config)
+
+        let longConfig = URLSessionConfiguration.default
+        longConfig.timeoutIntervalForRequest = 900
+        longConfig.timeoutIntervalForResource = 900
+        self.longSession = URLSession(configuration: longConfig)
     }
 
     // MARK: - User
@@ -249,6 +257,34 @@ final class MyTubeClient {
         _ = try await execute(request)
     }
 
+    /// Saved lyrics or LRCLIB, as checked by the server. Nil when neither has them.
+    func getMusicLyrics(trackId: String) async throws -> MyTubeLyrics? {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("music").appendingPathComponent("tracks").appendingPathComponent(trackId).appendingPathComponent("lyrics")
+        let response: MyTubeLyricsResponse = try await fetch(url)
+        return response.value
+    }
+
+    /// Transcribes the track with AI on the server, which saves the result for everyone.
+    func generateMusicLyrics(trackId: String) async throws -> MyTubeLyrics {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("music").appendingPathComponent("tracks").appendingPathComponent(trackId).appendingPathComponent("lyrics").appendingPathComponent("generate")
+        let request = try scopedRequest(url, method: "POST")
+
+        let data: Data
+        do {
+            data = try await execute(request, using: longSession)
+        } catch MyTubeError.serverError(let code, let body) {
+            // FastAPI sends errors as {"detail": "..."}. Show the message alone.
+            throw MyTubeError.serverError(code, Self.errorDetail(body))
+        }
+
+        guard let lyrics = try JSONDecoder().decode(MyTubeLyricsResponse.self, from: data).value else {
+            throw MyTubeError.serverError(-1, "No lyrics were returned")
+        }
+        return lyrics
+    }
+
     func recordMusicPlay(trackId: String) async throws {
         let base = try baseURL()
         let url = base.appendingPathComponent("music").appendingPathComponent("tracks").appendingPathComponent(trackId).appendingPathComponent("played")
@@ -441,8 +477,19 @@ final class MyTubeClient {
         return try await fetch(requestURL)
     }
 
-    private func execute(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await session.data(for: request)
+    private static func errorDetail(_ body: String) -> String {
+        struct ErrorBody: Decodable {
+
+            let detail: String
+        }
+
+        guard let data = body.data(using: .utf8),
+              let parsed = try? JSONDecoder().decode(ErrorBody.self, from: data) else { return body }
+        return parsed.detail
+    }
+
+    private func execute(_ request: URLRequest, using urlSession: URLSession? = nil) async throws -> Data {
+        let (data, response) = try await (urlSession ?? session).data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw MyTubeError.serverError(-1, "Invalid response")
         }
