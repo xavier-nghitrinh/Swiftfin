@@ -258,6 +258,7 @@ struct MyTubeRootView: View {
                     .fullScreenCover(item: $youTubePresenter.launch) { launch in
                         MyTubeYouTubePlayerView(videoId: launch.videoId)
                     }
+                    .myTubeNowPlayingCover()
             } else {
                 userResolutionContent
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

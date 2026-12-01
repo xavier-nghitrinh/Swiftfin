@@ -614,27 +614,14 @@ private struct MyTubeMusicTrackList: View {
 // MARK: - Now playing
 
 /// A fixed bar at the bottom of the screen, outside the scrolling content, so it is never pushed out of view.
-/// Choosing a song also covers the rest of the screen with the lyrics and waveform; Menu backs out of that cover.
 /// The remote's Play/Pause button also pauses and resumes music from any music screen.
 private struct MyTubeMiniPlayerModifier: ViewModifier {
 
     @ObservedObject
     private var player = MyTubeMusicPlayer.shared
 
-    private var isCovered: Bool {
-        player.isNowPlayingVisible && player.currentTrack != nil
-    }
-
     func body(content: Content) -> some View {
         content
-            .disabled(isCovered)
-            .overlay {
-                if isCovered {
-                    MyTubeNowPlayingOverlay()
-                        .transition(.opacity)
-                }
-            }
-            .animation(.easeInOut(duration: 0.3), value: isCovered)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if let track = player.currentTrack {
                     bar(track)
@@ -768,9 +755,9 @@ private enum MyTubeNowPlayingFocus: Hashable {
     case generateLyrics
 }
 
-/// The full-screen player: blank top, scrolling lyrics, and a dancing waveform tinted from the song's thumbnail.
-/// The bottom bar stays visible underneath. Menu hides this cover.
-private struct MyTubeNowPlayingOverlay: View {
+/// The full-screen now-playing screen: blank top, scrolling lyrics, and a dancing waveform tinted from the song's thumbnail.
+/// It is presented above the whole tab view, so it has no tab bar. Menu closes it.
+private struct MyTubeNowPlayingScreen: View {
 
     @ObservedObject
     private var player = MyTubeMusicPlayer.shared
@@ -802,10 +789,7 @@ private struct MyTubeNowPlayingOverlay: View {
         }
         .background {
             ZStack {
-                Rectangle()
-                    .fill(.regularMaterial)
-
-                Color.black.opacity(0.55)
+                Color.black
 
                 LinearGradient(
                     colors: [.clear, palette.colors[0].opacity(0.3)],
@@ -830,9 +814,29 @@ private struct MyTubeNowPlayingOverlay: View {
         .onExitCommand {
             player.isNowPlayingVisible = false
         }
+        .onPlayPauseCommand {
+            player.togglePlayback()
+        }
         .task(id: player.currentTrack?.id) {
             await palette.load(imagePath: player.currentTrack?.imageUrl)
         }
+    }
+}
+
+/// Shows the now-playing screen as a full-screen cover above the tab view, the same way the YouTube player is shown.
+private struct MyTubeNowPlayingCoverModifier: ViewModifier {
+
+    @ObservedObject
+    private var player = MyTubeMusicPlayer.shared
+
+    func body(content: Content) -> some View {
+        content
+            .fullScreenCover(isPresented: Binding(
+                get: { player.isNowPlayingVisible && player.currentTrack != nil },
+                set: { player.isNowPlayingVisible = $0 }
+            )) {
+                MyTubeNowPlayingScreen()
+            }
     }
 }
 
@@ -1147,5 +1151,13 @@ private extension View {
 
     func myTubeMiniPlayer() -> some View {
         modifier(MyTubeMiniPlayerModifier())
+    }
+}
+
+extension View {
+
+    /// Attach once at the root of the app's tab view, so the now-playing screen covers the tabs.
+    func myTubeNowPlayingCover() -> some View {
+        modifier(MyTubeNowPlayingCoverModifier())
     }
 }
