@@ -750,13 +750,9 @@ private struct MyTubeMusicTransportButtons: View {
     }
 }
 
-private enum MyTubeNowPlayingFocus: Hashable {
-
-    case generateLyrics
-}
-
-/// The full-screen now-playing screen: blank top, scrolling lyrics, and a dancing waveform tinted from the song's thumbnail.
+/// The full-screen now-playing screen: lyrics on top and a dancing waveform tinted from the song's thumbnail below.
 /// It is presented above the whole tab view, so it has no tab bar. Menu closes it.
+/// The only focusable control is the "Generate lyrics with AI" button, which the focus engine selects by itself.
 private struct MyTubeNowPlayingScreen: View {
 
     @ObservedObject
@@ -765,45 +761,30 @@ private struct MyTubeNowPlayingScreen: View {
     @StateObject
     private var palette = MyTubeThumbnailPalette()
 
-    @FocusState
-    private var focusedControl: MyTubeNowPlayingFocus?
-
     var body: some View {
-        GeometryReader { geometry in
-            let unit = geometry.size.height / 9
+        ZStack {
+            Color.black
+                .ignoresSafeArea()
+
+            LinearGradient(
+                colors: [.clear, palette.colors[0].opacity(0.3)],
+                startPoint: .center,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                Color.clear
-                    .frame(height: unit)
-
-                MyTubeLyricsPane(focus: $focusedControl)
-                    .frame(maxWidth: 1200)
-                    .frame(height: unit * 5)
+                MyTubeLyricsPane()
+                    .frame(maxWidth: 1200, maxHeight: .infinity)
+                    .padding(.top, 80)
 
                 MyTubeWaveformView(colors: palette.colors, isPlaying: player.isPlaying)
                     .frame(maxWidth: 1400)
-                    .frame(height: unit * 3)
+                    .frame(height: 240)
                     .padding(.horizontal, 60)
+                    .padding(.vertical, 60)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background {
-            ZStack {
-                Color.black
-
-                LinearGradient(
-                    colors: [.clear, palette.colors[0].opacity(0.3)],
-                    startPoint: .center,
-                    endPoint: .bottom
-                )
-            }
-            .ignoresSafeArea()
-        }
-        // Keeps a focusable view so Menu is handled here rather than by the navigation stack or tab bar.
-        // Focus goes to the AI button when it is on screen, so the remote can reach it.
-        .focusable()
-        .focusEffectDisabled()
-        .defaultFocus($focusedControl, .generateLyrics)
         .onAppear {
             // Stops tvOS starting the screensaver while lyrics and the waveform are on screen.
             UIApplication.shared.isIdleTimerDisabled = true
@@ -853,8 +834,6 @@ private struct MyTubeLyricsPane: View {
         case generating
     }
 
-    var focus: FocusState<MyTubeNowPlayingFocus?>.Binding
-
     @ObservedObject
     private var player = MyTubeMusicPlayer.shared
 
@@ -864,8 +843,14 @@ private struct MyTubeLyricsPane: View {
     var body: some View {
         Group {
             switch status {
-            case .loading, .ready(.instrumental):
-                Color.clear
+            case .loading:
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .ready(.instrumental):
+                Text("Instrumental")
+                    .font(.system(size: 30))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             case let .ready(.synced(lines)):
                 MyTubeSyncedLyrics(lines: lines, clock: player.clock)
             case let .ready(.plain(text)):
@@ -939,7 +924,6 @@ private struct MyTubeLyricsPane: View {
                 Text("Generate lyrics with AI")
             }
             .buttonStyle(MyTubeCompactButtonStyle())
-            .focused(focus, equals: .generateLyrics)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
