@@ -2978,11 +2978,23 @@ video {
   text-align: center;
   cursor: pointer;
   transition: color 0.2s ease;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .music-lyric-line.active {
   color: var(--text-main);
   font-weight: 700;
+}
+
+.music-lyric-pinyin,
+.music-lyric-translation {
+  display: block;
+}
+
+.music-lyric-pinyin {
+  font-size: 0.85em;
+  opacity: 0.8;
 }
 
 .music-lyric-message,
@@ -3009,6 +3021,72 @@ video {
 
 .music-lyric-action:hover {
   background: var(--bg-hover);
+}
+
+.music-ai-btn,
+.music-regen-btn,
+.music-translate-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--text-muted);
+  background: none;
+  color: var(--text-main);
+  font: inherit;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+
+.music-ai-btn {
+  width: 56px;
+  height: 56px;
+  margin-top: 8px;
+  border-radius: 50%;
+}
+
+.music-regen-btn,
+.music-translate-btn {
+  padding: 6px 14px;
+  border-radius: 999px;
+}
+
+.music-regen-btn[hidden],
+.music-translate-btn[hidden] {
+  display: none;
+}
+
+.music-translate-btn.active {
+  border-color: #8ab4f8;
+  color: #8ab4f8;
+}
+
+.music-ai-btn:hover,
+.music-regen-btn:hover,
+.music-translate-btn:hover {
+  background: var(--bg-hover);
+}
+
+.music-ai-icon {
+  width: 22px;
+  height: 22px;
+  color: #8ab4f8;
+}
+
+.music-ai-emoji {
+  font-size: 0.9rem;
+  line-height: 1;
+}
+
+.music-now-lyrics-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 6px 8px 0;
+}
+
+.music-now-lyrics-actions[hidden] {
+  display: none;
 }
 
 .music-queue {

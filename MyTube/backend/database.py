@@ -263,6 +263,15 @@ def init_db():
             )
         """)
 
+        # Translation of a track's lyrics, shared like the lyrics. payload is JSON {language, required, mode, lines}; mode is 'none' (no translation needed), 'vi', or 'pinyin_vi'
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS track_lyrics_translations (
+                track_id TEXT PRIMARY KEY,
+                payload TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+
         conn.commit()
 
 @contextmanager

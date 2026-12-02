@@ -381,20 +381,20 @@ def record_music_play(track_id: str, user: Dict[str, Any] = Depends(get_current_
 
 @app.get("/api/music/tracks/{track_id}/lyrics")
 def get_music_lyrics(track_id: str, user: Dict[str, Any] = Depends(get_current_user)):
-    """Lyrics saved for this track, else LRCLIB's synced lyrics. Returns null lyrics when neither exists."""
+    """Lyrics saved for this track, else LRCLIB's synced lyrics, plus their Vietnamese translation (and Pinyin for Chinese) of the lyrics and the song title when one exists. Returns null lyrics when neither exists."""
     track = MusicService.get_track(user["user_id"], track_id)
     if track is None:
         raise HTTPException(status_code=404, detail="Track not found")
     return find_lyrics(track)
 
 @app.post("/api/music/tracks/{track_id}/lyrics/generate")
-def generate_music_lyrics(track_id: str, user: Dict[str, Any] = Depends(get_current_user)):
-    """Create timed lyrics from the track audio with AI, then save them for every user. Takes minutes."""
+def generate_music_lyrics(track_id: str, regenerate: bool = False, user: Dict[str, Any] = Depends(get_current_user)):
+    """Create timed lyrics from the track audio with AI, then save them for every user. Takes minutes. regenerate=true replaces saved lyrics only when the new run succeeds."""
     track = MusicService.get_track(user["user_id"], track_id)
     if track is None:
         raise HTTPException(status_code=404, detail="Track not found")
     try:
-        return generate_lyrics(track)
+        return generate_lyrics(track, regenerate=regenerate)
     except SynthesisError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 

@@ -23,9 +23,13 @@ const MusicPlayer = {
   lyricsVisible: false,
   lyricsToken: 0, // Bumped whenever the track changes so late lyric responses are ignored
   lyricsData: null, // Parsed result for the current track: { lines } | { plain } | { instrumental }
+  lyricsSource: null, // 'ai' | 'lrclib' | null for the current track; Regenerate works for both
+  lyricsTranslation: null, // { required, mode, lines } for the current track; null when there is no translation to show
+  lyricsShowTranslation: false, // Whether the translation replaces the original lines; reset when the track changes
   lyricsRows: [],
   lyricsActive: -1,
-  lyricsCache: new Map(), // Key: track_id. Value: lyrics payload, or null when the track has none yet
+  lyricsCache: new Map(), // Key: track_id. Value: API response { source, lyrics, translation }
+  aiLyricsIcon: '<svg class="music-ai-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 2.5c.7 5.3 4.2 8.8 9.5 9.5-5.3.7-8.8 4.2-9.5 9.5-.7-5.3-4.2-8.8-9.5-9.5C7.8 11.3 11.3 7.8 12 2.5z"/></svg><span class="music-ai-emoji" aria-hidden="true">🎵</span>',
 
   init() {
     this.audio = new Audio();
@@ -68,6 +72,10 @@ const MusicPlayer = {
     document.getElementById('music-repeat').addEventListener('click', () => this.cycleRepeat());
     document.getElementById('music-now-favorite').addEventListener('click', () => this.toggleFavorite(this.current()));
     document.getElementById('music-now-lyrics-toggle').addEventListener('click', () => this.toggleLyrics());
+    const regenerateButton = document.getElementById('music-now-regen');
+    regenerateButton.innerHTML = this.aiLyricsIcon + '<span>Regenerate</span>';
+    regenerateButton.addEventListener('click', () => this.regenerateLyrics());
+    document.getElementById('music-now-translate').addEventListener('click', () => this.toggleTranslation());
     document.getElementById('music-now-add').addEventListener('click', () => this.openPicker(this.current()));
     document.getElementById('music-now-artist').addEventListener('click', () => this.openArtist());
 
@@ -431,29 +439,39 @@ const MusicPlayer = {
     btn.classList.toggle('active', this.lyricsVisible);
     btn.setAttribute('aria-pressed', String(this.lyricsVisible));
     document.getElementById('music-now-body').classList.toggle('lyrics-open', this.lyricsVisible);
+    this.updateLyricsActions();
     if (this.lyricsVisible) this.loadLyrics();
   },
 
   resetLyrics() {
     this.lyricsToken++;
-    this.lyricsData = null;
-    this.lyricsActive = -1;
+    this.lyricsShowTranslation = false;
+    this.clearLyricsState();
     if (this.lyricsVisible) this.loadLyrics();
+  },
+
+  clearLyricsState() {
+    this.lyricsData = null;
+    this.lyricsSource = null;
+    this.lyricsTranslation = null;
+    this.lyricsActive = -1;
+    this.lyricsRows = [];
+    this.updateLyricsActions();
   },
 
   async loadLyrics() {
     const track = this.current();
     if (!track) return;
     const token = this.lyricsToken;
-    this.lyricsRows = [];
+    this.clearLyricsState();
     this.showLyricsMessage('Loading lyrics...');
 
-    let result;
+    let body;
     if (this.lyricsCache.has(track.track_id)) {
-      result = this.lyricsCache.get(track.track_id);
+      body = this.lyricsCache.get(track.track_id);
     } else {
       try {
-        ({ lyrics: result } = await api.getMusicLyrics(track.track_id));
+        body = await api.getMusicLyrics(track.track_id);
       } catch (err) {
         console.warn('Failed to load lyrics:', err);
         if (token === this.lyricsToken) {
@@ -461,36 +479,103 @@ const MusicPlayer = {
         }
         return;
       }
-      this.cacheLyrics(track.track_id, result);
+      this.cacheLyrics(track.track_id, body);
     }
     if (token !== this.lyricsToken) return;
-    this.showLyricsResult(result);
+    this.applyLyricsBody(body);
   },
 
-  async generateLyrics() {
+  // regenerate replaces the current lyrics; on failure the previous lyrics are kept.
+  async generateLyrics({ regenerate = false } = {}) {
     const track = this.current();
     if (!track) return;
     const token = this.lyricsToken;
-    this.lyricsRows = [];
-    this.showLyricsMessage('Generating lyrics with AI. This can take a few minutes.');
+    const previousData = this.lyricsData;
+    const previousSource = this.lyricsSource;
+    const previousTranslation = this.lyricsTranslation;
+    this.clearLyricsState();
+    this.showLyricsMessage(regenerate
+      ? 'Regenerating lyrics with AI. This can take a few minutes.'
+      : 'Generating lyrics with AI. This can take a few minutes.');
 
     try {
-      const { lyrics } = await api.generateMusicLyrics(track.track_id);
-      this.cacheLyrics(track.track_id, lyrics);
-      if (token === this.lyricsToken) this.showLyricsResult(lyrics);
+      const body = await api.generateMusicLyrics(track.track_id, { regenerate });
+      this.cacheLyrics(track.track_id, body);
+      if (token === this.lyricsToken) this.applyLyricsBody(body);
     } catch (err) {
       console.warn('Failed to generate lyrics:', err);
-      if (token === this.lyricsToken) {
-        this.showLyricsMessage(err.message, { label: 'Try again', onClick: () => this.generateLyrics() });
+      if (token !== this.lyricsToken) return;
+      if (regenerate && previousData) {
+        this.lyricsSource = previousSource;
+        this.lyricsTranslation = previousTranslation;
+        this.showLyricsResult(previousData);
+        App.showToast(err.message || 'Could not regenerate lyrics');
+      } else {
+        this.showLyricsMessage(err.message, { label: 'Try again', onClick: () => this.generateLyrics({ regenerate }) });
       }
     }
   },
 
-  cacheLyrics(trackId, result) {
+  regenerateLyrics() {
+    return this.generateLyrics({ regenerate: true });
+  },
+
+  cacheLyrics(trackId, body) {
     if (this.lyricsCache.size >= 200 && !this.lyricsCache.has(trackId)) {
       this.lyricsCache.delete(this.lyricsCache.keys().next().value);
     }
-    this.lyricsCache.set(trackId, result);
+    this.lyricsCache.set(trackId, body);
+  },
+
+  applyLyricsBody(body) {
+    this.lyricsSource = (body && body.source) || null;
+    this.lyricsTranslation = (body && body.translation) || null;
+    this.showLyricsResult(body ? body.lyrics : null);
+  },
+
+  // Regenerate works for AI and LRCLIB lyrics, since LRCLIB timing can drift. Translate applies whenever the saved translation needs one.
+  updateLyricsActions() {
+    const hasLyrics = this.lyricsVisible && !!this.lyricsData;
+    const canRegenerate = hasLyrics && (this.lyricsSource === 'ai' || this.lyricsSource === 'lrclib');
+    const canTranslate = hasLyrics && !!(this.lyricsTranslation && this.lyricsTranslation.required);
+    const showingTranslation = canTranslate && this.lyricsShowTranslation;
+
+    const translateButton = document.getElementById('music-now-translate');
+    translateButton.hidden = !canTranslate;
+    translateButton.classList.toggle('active', showingTranslation);
+    translateButton.setAttribute('aria-pressed', String(showingTranslation));
+    translateButton.querySelector('span').textContent = showingTranslation ? 'Original' : 'Translate';
+
+    document.getElementById('music-now-regen').hidden = !canRegenerate;
+    document.getElementById('music-now-lyrics-actions').hidden = !(canRegenerate || canTranslate);
+    this.renderNowTitle(showingTranslation ? this.lyricsTranslation.title : null);
+  },
+
+  // While the translation is shown, the translated song title replaces the original, with Pinyin above it for Chinese.
+  renderNowTitle(translatedTitle) {
+    const titleElement = document.getElementById('music-now-title');
+    if (!translatedTitle || !translatedTitle.vi) {
+      const track = this.current();
+      titleElement.textContent = track ? track.title : '';
+      return;
+    }
+    const nodes = [];
+    if (translatedTitle.pinyin) {
+      const pinyin = document.createElement('span');
+      pinyin.className = 'music-lyric-pinyin';
+      pinyin.textContent = translatedTitle.pinyin;
+      nodes.push(pinyin);
+    }
+    const vi = document.createElement('span');
+    vi.className = 'music-lyric-translation';
+    vi.textContent = translatedTitle.vi;
+    nodes.push(vi);
+    titleElement.replaceChildren(...nodes);
+  },
+
+  toggleTranslation() {
+    this.lyricsShowTranslation = !this.lyricsShowTranslation;
+    this.showLyricsResult(this.lyricsData);
   },
 
   showLyricsResult(result) {
@@ -498,6 +583,27 @@ const MusicPlayer = {
     this.lyricsActive = -1;
     this.showLyrics(result);
     this.updateLyricsHighlight();
+    this.updateLyricsActions();
+  },
+
+  // Each row shows the translation at the same index: Pinyin above the Vietnamese when the mode includes Pinyin.
+  lyricRowNodes(line, index) {
+    const translation = this.lyricsShowTranslation && this.lyricsTranslation && this.lyricsTranslation.required
+      ? this.lyricsTranslation.lines[index]
+      : null;
+    if (!translation || !translation.vi) return [document.createTextNode(line.text || '\u00a0')];
+    const nodes = [];
+    if (translation.pinyin) {
+      const pinyin = document.createElement('span');
+      pinyin.className = 'music-lyric-pinyin';
+      pinyin.textContent = translation.pinyin;
+      nodes.push(pinyin);
+    }
+    const vi = document.createElement('span');
+    vi.className = 'music-lyric-translation';
+    vi.textContent = translation.vi;
+    nodes.push(vi);
+    return nodes;
   },
 
   showLyricsMessage(text, action = null) {
@@ -521,7 +627,17 @@ const MusicPlayer = {
     const panel = document.getElementById('music-now-lyrics');
     this.lyricsRows = [];
     if (!result) {
-      return this.showLyricsMessage('No synced lyrics found for this track', { label: 'Generate lyrics with AI', onClick: () => this.generateLyrics() });
+      const message = document.createElement('div');
+      message.className = 'music-lyric-message';
+      message.textContent = 'No synced lyrics found for this track';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'music-ai-btn';
+      button.innerHTML = this.aiLyricsIcon;
+      button.title = 'Generate lyrics with AI';
+      button.setAttribute('aria-label', 'Generate lyrics with AI');
+      button.addEventListener('click', () => this.generateLyrics());
+      return panel.replaceChildren(message, button);
     }
     if (result.instrumental) return this.showLyricsMessage('Instrumental');
     if (result.plain) {
@@ -531,12 +647,24 @@ const MusicPlayer = {
       panel.replaceChildren(plain);
       return;
     }
-    this.lyricsRows = result.lines.map((line) => {
-      const row = document.createElement('button');
-      row.type = 'button';
+    this.lyricsRows = result.lines.map((line, index) => {
+      // A div rather than a button so the text stays selectable (buttons block selection in some browsers)
+      const row = document.createElement('div');
       row.className = 'music-lyric-line';
-      row.textContent = line.text || '\u00a0';
-      row.addEventListener('click', () => { this.audio.currentTime = line.time; });
+      row.setAttribute('role', 'button');
+      row.tabIndex = 0;
+      row.replaceChildren(...this.lyricRowNodes(line, index));
+      const seek = () => {
+        // A drag-select over lyrics should not jump the playhead
+        if (window.getSelection().toString()) return;
+        this.audio.currentTime = line.time;
+      };
+      row.addEventListener('click', seek);
+      row.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        seek();
+      });
       return row;
     });
     panel.replaceChildren(...this.lyricsRows);

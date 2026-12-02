@@ -258,18 +258,23 @@ final class MyTubeClient {
     }
 
     /// Saved lyrics or LRCLIB, as checked by the server. Nil when neither has them.
-    func getMusicLyrics(trackId: String) async throws -> MyTubeLyrics? {
+    func getMusicLyrics(trackId: String) async throws -> MyTubeLyricsResult? {
         let base = try baseURL()
         let url = base.appendingPathComponent("music").appendingPathComponent("tracks").appendingPathComponent(trackId).appendingPathComponent("lyrics")
         let response: MyTubeLyricsResponse = try await fetch(url)
-        return response.value
+        return response.result
     }
 
     /// Transcribes the track with AI on the server, which saves the result for everyone.
-    func generateMusicLyrics(trackId: String) async throws -> MyTubeLyrics {
+    /// `regenerate` replaces the saved lyrics. If generation fails, the server keeps the previous lyrics.
+    func generateMusicLyrics(trackId: String, regenerate: Bool = false) async throws -> MyTubeLyricsResult {
         let base = try baseURL()
         let url = base.appendingPathComponent("music").appendingPathComponent("tracks").appendingPathComponent(trackId).appendingPathComponent("lyrics").appendingPathComponent("generate")
-        let request = try scopedRequest(url, method: "POST")
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        if regenerate {
+            components?.queryItems = [URLQueryItem(name: "regenerate", value: "true")]
+        }
+        let request = try scopedRequest(components?.url ?? url, method: "POST")
 
         let data: Data
         do {
@@ -279,10 +284,10 @@ final class MyTubeClient {
             throw MyTubeError.serverError(code, Self.errorDetail(body))
         }
 
-        guard let lyrics = try JSONDecoder().decode(MyTubeLyricsResponse.self, from: data).value else {
+        guard let result = try JSONDecoder().decode(MyTubeLyricsResponse.self, from: data).result else {
             throw MyTubeError.serverError(-1, "No lyrics were returned")
         }
-        return lyrics
+        return result
     }
 
     func recordMusicPlay(trackId: String) async throws {

@@ -750,9 +750,9 @@ private struct MyTubeMusicTransportButtons: View {
     }
 }
 
-/// The full-screen now-playing screen: lyrics on top and a dancing waveform tinted from the song's thumbnail below.
+/// The full-screen now-playing screen: lyrics on top, a dancing waveform tinted from the song's thumbnail, and the progress bar below.
 /// It is presented above the whole tab view, so it has no tab bar. Menu closes it.
-/// The only focusable control is the "Generate lyrics with AI" button, which the focus engine selects by itself.
+/// The focusable controls are the lyrics buttons (Show translation, Regenerate, Generate), which the focus engine selects by itself.
 private struct MyTubeNowPlayingScreen: View {
 
     @ObservedObject
@@ -783,6 +783,11 @@ private struct MyTubeNowPlayingScreen: View {
                     .frame(height: 240)
                     .padding(.horizontal, 60)
                     .padding(.vertical, 60)
+
+                MyTubeMusicProgressBar(clock: player.clock)
+                    .frame(maxWidth: 1400)
+                    .padding(.horizontal, 60)
+                    .padding(.bottom, 40)
             }
         }
         .onAppear {
@@ -828,7 +833,7 @@ private struct MyTubeLyricsPane: View {
     private enum Status {
 
         case loading
-        case ready(MyTubeLyrics)
+        case ready(MyTubeLyricsResult)
         /// Carries the lookup error, if the lookup failed rather than finding nothing.
         case missing(String?)
         case generating
@@ -840,65 +845,145 @@ private struct MyTubeLyricsPane: View {
     @State
     private var status: Status = .loading
 
+    /// Shows the translation side by side with the original, when the saved lyrics have one.
+    @State
+    private var showsTranslation = false
+
+    /// The track whose lyrics are being regenerated. The lyrics stay on screen while it runs.
+    @State
+    private var regeneratingTrackId: String?
+
+    @State
+    private var regenerateError: String?
+
+    private var isRegenerating: Bool {
+        guard let trackId = player.currentTrack?.id else { return false }
+        return regeneratingTrackId == trackId
+    }
+
     var body: some View {
-        Group {
-            switch status {
-            case .loading:
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .ready(.instrumental):
-                Text("Instrumental")
-                    .font(.system(size: 30))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case let .ready(.synced(lines)):
-                MyTubeSyncedLyrics(lines: lines, clock: player.clock)
-            case let .ready(.plain(text)):
-                ScrollView {
-                    // Each paragraph can take focus, which lets the remote scroll the text.
-                    VStack(spacing: 28) {
-                        ForEach(Array(paragraphs(text).enumerated()), id: \.offset) { _, paragraph in
-                            Text(paragraph)
-                                .font(.system(size: 30))
-                                .multilineTextAlignment(.center)
-                                .frame(maxWidth: .infinity)
-                                .focusable()
-                        }
-                    }
-                    .padding(.vertical, 40)
-                }
-            case let .missing(error):
-                missingContent(error)
-            case .generating:
-                VStack(spacing: 20) {
-                    ProgressView()
-
-                    Text("Generating lyrics with AI")
-                        .font(.system(size: 30))
-
-                    Text("This can take a few minutes.")
-                        .font(.system(size: 24))
-                        .foregroundStyle(.secondary)
-                }
+        VStack(spacing: 20) {
+            content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if case let .ready(result) = status {
+                controls(for: result)
             }
         }
         .task(id: player.currentTrack?.id) {
             status = .loading
+            regenerateError = nil
             guard let track = player.currentTrack else { return }
 
             do {
-                let lyrics = try await MyTubeClient.shared.getMusicLyrics(trackId: track.id)
+                let result = try await MyTubeClient.shared.getMusicLyrics(trackId: track.id)
                 guard !Task.isCancelled else { return }
 
-                if let lyrics {
-                    status = .ready(lyrics)
+                if let result {
+                    status = .ready(result)
                 } else {
                     status = .missing(nil)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
                 status = .missing(error.localizedDescription)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch status {
+        case .loading:
+            ProgressView()
+        case let .ready(result):
+            readyContent(result)
+        case let .missing(error):
+            missingContent(error)
+        case .generating:
+            VStack(spacing: 20) {
+                ProgressView()
+
+                Text("Generating lyrics with AI")
+                    .font(.system(size: 30))
+
+                Text("This can take a few minutes.")
+                    .font(.system(size: 24))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func readyContent(_ result: MyTubeLyricsResult) -> some View {
+        switch result.lyrics {
+        case .instrumental:
+            Text("Instrumental")
+                .font(.system(size: 30))
+                .foregroundStyle(.secondary)
+        case let .synced(lines):
+            if showsTranslation, let translation = result.translation, translation.isAvailable {
+                MyTubeSideBySideLyrics(
+                    title: player.currentTrack?.title ?? "",
+                    translation: translation,
+                    lines: lines,
+                    clock: player.clock
+                )
+            } else {
+                MyTubeSyncedLyrics(lines: lines, clock: player.clock)
+            }
+        case let .plain(text):
+            ScrollView {
+                // Each paragraph can take focus, which lets the remote scroll the text.
+                VStack(spacing: 28) {
+                    ForEach(Array(paragraphs(text).enumerated()), id: \.offset) { _, paragraph in
+                        Text(paragraph)
+                            .font(.system(size: 30))
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                            .focusable()
+                    }
+                }
+                .padding(.vertical, 40)
+            }
+        }
+    }
+
+    /// Translation and Regenerate sit under the lyrics. Each one appears only when it applies.
+    @ViewBuilder
+    private func controls(for result: MyTubeLyricsResult) -> some View {
+        let hasTranslation = result.translation?.isAvailable == true
+
+        if hasTranslation || result.canRegenerate {
+            VStack(spacing: 14) {
+                HStack(spacing: 24) {
+                    if hasTranslation {
+                        Button {
+                            showsTranslation.toggle()
+                        } label: {
+                            Text(showsTranslation ? "Show original" : "Show translation")
+                        }
+                        .buttonStyle(MyTubeCompactButtonStyle())
+                    }
+
+                    if result.canRegenerate {
+                        Button {
+                            guard let track = player.currentTrack else { return }
+                            Task { await regenerate(track) }
+                        } label: {
+                            Text(isRegenerating ? "Regenerating lyrics" : "Regenerate lyrics with AI")
+                        }
+                        .buttonStyle(MyTubeCompactButtonStyle())
+                        .disabled(isRegenerating)
+                    }
+                }
+
+                if let regenerateError {
+                    Text(regenerateError)
+                        .font(.system(size: 22))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
             }
         }
     }
@@ -934,12 +1019,30 @@ private struct MyTubeLyricsPane: View {
         status = .generating
 
         do {
-            let lyrics = try await MyTubeClient.shared.generateMusicLyrics(trackId: track.id)
+            let result = try await MyTubeClient.shared.generateMusicLyrics(trackId: track.id)
             guard player.currentTrack?.id == track.id else { return }
-            status = .ready(lyrics)
+            status = .ready(result)
         } catch {
             guard player.currentTrack?.id == track.id else { return }
             status = .missing(error.localizedDescription)
+        }
+    }
+
+    /// Replaces the saved AI lyrics. The current lyrics stay on screen until the new ones arrive, and a failure keeps them.
+    private func regenerate(_ track: MyTubeMusicTrack) async {
+        regeneratingTrackId = track.id
+        regenerateError = nil
+        defer {
+            if regeneratingTrackId == track.id { regeneratingTrackId = nil }
+        }
+
+        do {
+            let result = try await MyTubeClient.shared.generateMusicLyrics(trackId: track.id, regenerate: true)
+            guard player.currentTrack?.id == track.id else { return }
+            status = .ready(result)
+        } catch {
+            guard player.currentTrack?.id == track.id else { return }
+            regenerateError = error.localizedDescription
         }
     }
 
@@ -949,6 +1052,25 @@ private struct MyTubeLyricsPane: View {
             .components(separatedBy: "\n\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+    }
+}
+
+private extension View {
+
+    /// Fades the lyrics out at the top and bottom edges.
+    func lyricsFade() -> some View {
+        mask(
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black, location: 0.2),
+                    .init(color: .black, location: 0.8),
+                    .init(color: .clear, location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
     }
 }
 
@@ -986,19 +1108,95 @@ private struct MyTubeSyncedLyrics: View {
                     proxy.scrollTo(index, anchor: .center)
                 }
             }
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.2),
-                        .init(color: .black, location: 0.8),
-                        .init(color: .clear, location: 1)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
+            .lyricsFade()
         }
+    }
+}
+
+/// The original lyrics on the left and the translation on the right, one row per line, under the song title.
+/// Rows stay in step with the song the same way the single-column lyrics do.
+private struct MyTubeSideBySideLyrics: View {
+
+    let title: String
+    let translation: MyTubeLyricsTranslation
+    let lines: [MyTubeLyricLine]
+
+    @ObservedObject
+    var clock: MyTubeMusicClock
+
+    private var activeIndex: Int? {
+        lines.lastIndex { $0.time <= clock.time }
+    }
+
+    var body: some View {
+        VStack(spacing: 24) {
+            header
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 24) {
+                        ForEach(lines) { line in
+                            row(line)
+                                .id(line.id)
+                        }
+                    }
+                    .padding(.vertical, 120)
+                    .animation(.easeInOut(duration: 0.25), value: activeIndex)
+                }
+                .onChange(of: activeIndex, initial: true) { _, index in
+                    guard let index else { return }
+                    withAnimation(.easeInOut(duration: 0.5)) {
+                        proxy.scrollTo(index, anchor: .center)
+                    }
+                }
+                .lyricsFade()
+            }
+        }
+    }
+
+    private var header: some View {
+        VStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 36, weight: .bold))
+
+            if let pinyin = translation.title?.pinyin, !pinyin.isEmpty {
+                Text(pinyin)
+                    .font(.system(size: 24))
+                    .foregroundStyle(.secondary)
+            }
+
+            if let vi = translation.title?.vi, !vi.isEmpty {
+                Text(vi)
+                    .font(.system(size: 28))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func row(_ line: MyTubeLyricLine) -> some View {
+        let isActive = line.id == activeIndex
+
+        return HStack(alignment: .top, spacing: 60) {
+            Text(line.text.isEmpty ? " " : line.text)
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+
+            VStack(alignment: .leading, spacing: 6) {
+                if let pinyin = line.translation?.pinyin, !pinyin.isEmpty {
+                    Text(pinyin)
+                        .font(.system(size: 24))
+                        .foregroundStyle(.secondary)
+                }
+
+                Text(line.translation?.vi ?? "")
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.system(size: 30, weight: isActive ? .bold : .regular))
+        .foregroundStyle(isActive ? Color.white : Color.white.opacity(0.4))
     }
 }
 

@@ -360,8 +360,9 @@ const api = {
     return body;
   },
 
-  async generateMusicLyrics(trackId) {
-    const res = await this.request(`${API_BASE}/music/tracks/${encodeURIComponent(trackId)}/lyrics/generate`, { method: 'POST' });
+  async generateMusicLyrics(trackId, { regenerate = false } = {}) {
+    const query = regenerate ? '?regenerate=true' : '';
+    const res = await this.request(`${API_BASE}/music/tracks/${encodeURIComponent(trackId)}/lyrics/generate${query}`, { method: 'POST' });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(typeof body.detail === 'string' ? body.detail : `AI lyrics failed: ${res.statusText}`);
     return body;

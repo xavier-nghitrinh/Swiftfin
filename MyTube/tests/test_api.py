@@ -1,4 +1,5 @@
 import asyncio
+import json
 import random
 import sys
 from contextlib import nullcontext
@@ -270,17 +271,156 @@ def test_extract_words_reads_word_timings_and_skips_other_annotations():
         {"text": "ơi", "start": 12.45, "end": 12.8},
     ]
 
-def test_group_words_splits_on_pause_and_after_twelve_words():
-    words = [{"text": "Em", "start": 12.1, "end": 12.4}, {"text": "ơi", "start": 12.45, "end": 12.8},
-             {"text": "Hà", "start": 13.9, "end": 14.2}]
+def test_group_words_breaks_lines_at_sentence_punctuation_and_long_pauses():
+    words = [
+        {"text": "Em", "start": 12.1, "end": 12.4},
+        {"text": "ơi.", "start": 12.45, "end": 12.8},
+        {"text": "Hà", "start": 13.0, "end": 13.3},
+        {"text": "ở", "start": 13.35, "end": 13.5},
+        {"text": "đây", "start": 13.55, "end": 13.9},
+        {"text": "Tôi", "start": 15.6, "end": 15.9},
+        {"text": "hát", "start": 15.95, "end": 16.2},
+        {"text": "một", "start": 16.25, "end": 16.5},
+    ]
     assert lyrics_service.group_words(words) == [
-        {"time": 12.1, "text": "Em ơi"},
-        {"time": 13.9, "text": "Hà"},
+        {"time": 12.1, "text": "Em ơi."},
+        {"time": 13.0, "text": "Hà ở đây"},
+        {"time": 15.6, "text": "Tôi hát một"},
     ]
 
-    dense = [{"text": f"w{i}", "start": i * 0.2, "end": i * 0.2 + 0.1} for i in range(13)]
-    lines = lyrics_service.group_words(dense)
-    assert [len(line["text"].split()) for line in lines] == [12, 1]
+def test_group_words_folds_short_pause_fragment_into_previous_line():
+    words = [
+        {"text": "Hà", "start": 13.0, "end": 13.3},
+        {"text": "ở", "start": 13.35, "end": 13.5},
+        {"text": "đây", "start": 13.55, "end": 13.9},
+        {"text": "Tôi", "start": 15.6, "end": 15.9},
+        {"text": "hát", "start": 16.0, "end": 16.3},
+    ]
+    assert lyrics_service.group_words(words) == [{"time": 13.0, "text": "Hà ở đây Tôi hát"}]
+
+def test_group_words_splits_long_sentence_at_clause_break_or_near_middle():
+    with_comma = [{"text": f"w{i}," if i == 6 else f"w{i}", "start": i * 0.2, "end": i * 0.2 + 0.1} for i in range(14)]
+    lines = lyrics_service.group_words(with_comma)
+    assert [len(line["text"].split()) for line in lines] == [7, 7]
+    assert lines[1]["text"].startswith("w7")
+
+    plain = [{"text": f"w{i}", "start": i * 0.2, "end": i * 0.2 + 0.1} for i in range(13)]
+    assert [len(line["text"].split()) for line in lyrics_service.group_words(plain)] == [6, 7]
+
+SEGMENT_WORDS = [
+    {"text": "Em", "start": 12.1, "end": 12.4},
+    {"text": "ơi", "start": 12.45, "end": 12.8},
+    {"text": "hát", "start": 13.0, "end": 13.2},
+    {"text": "một", "start": 13.3, "end": 13.5},
+    {"text": "bài", "start": 13.6, "end": 13.9},
+    {"text": "ca", "start": 15.0, "end": 15.2},
+    {"text": "dài", "start": 15.3, "end": 15.6},
+]
+
+def test_segment_lines_uses_word_start_times_and_keeps_unanchored_sections(monkeypatch):
+    raw = '{"lines": [{"i": 0, "text": "Em ơi, hát một bài."}, {"i": 5, "text": "Ca dài."}, {"i": null, "time": 1.0, "text": "Đoạn đầu"}]}'
+    monkeypatch.setattr(lyrics_service, "_generate", lambda payload: raw)
+    assert lyrics_service.segment_lines("uri", "audio/mpeg", SEGMENT_WORDS, 100) == [
+        {"time": 1.0, "text": "Đoạn đầu"},
+        {"time": 12.1, "text": "Em ơi, hát một bài."},
+        {"time": 15.0, "text": "Ca dài."},
+    ]
+
+def test_segment_lines_accepts_chinese_lines_without_spaces(monkeypatch):
+    words = [{"text": ch, "start": 10 + i * 0.4, "end": 10.3 + i * 0.4} for i, ch in enumerate("我是海童啊走在你的眼眸")]
+    raw = '{"lines": [{"i": 0, "text": "我是海童啊走在"}, {"i": 7, "text": "你的眼眸"}]}'
+    monkeypatch.setattr(lyrics_service, "_generate", lambda payload: raw)
+    assert lyrics_service.segment_lines("uri", "audio/mpeg", words, 100) == [
+        {"time": 10.0, "text": "我是海童啊走在"},
+        {"time": 12.8, "text": "你的眼眸"},
+    ]
+
+@pytest.mark.parametrize("raw", [
+    "not json",
+    '{"lines": []}',
+    '{"lines": [{"i": 0, "text": ""}]}',
+    '{"lines": [{"i": 5, "text": "Ca dài."}, {"i": 0, "text": "Em ơi hát một bài"}]}',
+    '{"lines": [{"i": 7, "text": "Ngoài phạm vi"}]}',
+    '{"lines": [{"i": true, "text": "Em ơi hát một bài ca dài"}]}',
+    '{"lines": [{"i": null, "time": 500.0, "text": "Em ơi hát một bài ca dài"}]}',
+    '{"lines": [{"i": 0, "text": "Em"}]}',
+])
+def test_segment_lines_falls_back_to_pause_grouping_when_output_is_invalid(monkeypatch, raw):
+    monkeypatch.setattr(lyrics_service, "_generate", lambda payload: raw)
+    assert lyrics_service.segment_lines("uri", "audio/mpeg", SEGMENT_WORDS, 100) == lyrics_service.group_words(SEGMENT_WORDS)
+
+def test_segment_lines_falls_back_when_model_call_fails(monkeypatch):
+    def fail(payload):
+        raise synthesis_service.SynthesisError("AI service is busy", 503)
+    monkeypatch.setattr(lyrics_service, "_generate", fail)
+    assert lyrics_service.segment_lines("uri", "audio/mpeg", SEGMENT_WORDS, 100) == lyrics_service.group_words(SEGMENT_WORDS)
+
+
+TRANSLATION_DRAFT = [{"time": 1.0, "text": "我爱你"}, {"time": 5.0, "text": "你好"}]
+
+def test_translation_parses_pinyin_and_vietnamese_per_line_in_index_order():
+    raw = '{"language": "Chinese (Mandarin)", "mode": "pinyin_vi", "lines": [{"i": 1, "pinyin": "nǐ hǎo", "vi": "Xin chào"}, {"i": 0, "pinyin": "wǒ ài nǐ", "vi": "Anh yêu em"}]}'
+    assert lyrics_service._parse_translation(raw, 2) == {
+        "language": "Chinese (Mandarin)",
+        "required": True,
+        "mode": "pinyin_vi",
+        "title": None,
+        "lines": [{"pinyin": "wǒ ài nǐ", "vi": "Anh yêu em"}, {"pinyin": "nǐ hǎo", "vi": "Xin chào"}],
+    }
+
+def test_translation_parses_translated_title_when_the_song_has_one():
+    raw = '{"language": "Chinese (Mandarin)", "mode": "pinyin_vi", "title": {"pinyin": "Ài nǐ", "vi": "Yêu em"}, "lines": [{"i": 0, "pinyin": "wǒ ài nǐ", "vi": "Anh yêu em"}, {"i": 1, "pinyin": "nǐ hǎo", "vi": "Xin chào"}]}'
+    translation = lyrics_service._parse_translation(raw, 2, has_title=True)
+    assert translation["title"] == {"pinyin": "Ài nǐ", "vi": "Yêu em"}
+
+@pytest.mark.parametrize("raw", [
+    '{"language": "English", "mode": "vi", "lines": [{"i": 0, "vi": "Một"}, {"i": 1, "vi": "Hai"}]}',
+    '{"language": "English", "mode": "vi", "title": null, "lines": [{"i": 0, "vi": "Một"}, {"i": 1, "vi": "Hai"}]}',
+])
+def test_translation_rejects_missing_title_when_the_song_has_one(raw):
+    assert lyrics_service._parse_translation(raw, 2, has_title=True) is None
+
+def test_translation_none_mode_for_vietnamese_lyrics():
+    raw = '{"language": "Vietnamese", "mode": "none", "lines": []}'
+    assert lyrics_service._parse_translation(raw, 2) == {"language": "Vietnamese", "required": False, "mode": "none", "title": None, "lines": []}
+
+@pytest.mark.parametrize("raw", [
+    '{"language": "", "mode": "vi", "lines": []}',
+    '{"language": "English", "mode": "romaji", "lines": []}',
+    '{"language": "English", "mode": "vi", "lines": [{"i": 0, "vi": "Một"}]}',
+    '{"language": "English", "mode": "vi", "lines": [{"i": 0, "vi": "Một"}, {"i": 0, "vi": "Hai"}]}',
+    '{"language": "English", "mode": "vi", "lines": [{"i": 0, "vi": "Một"}, {"i": 5, "vi": "Hai"}]}',
+    '{"language": "English", "mode": "vi", "lines": [{"i": 0, "vi": "Một"}, {"i": 1, "vi": " "}]}',
+    '{"language": "Chinese (Mandarin)", "mode": "pinyin_vi", "lines": [{"i": 0, "vi": "Một"}, {"i": 1, "vi": "Hai"}]}',
+])
+def test_translation_rejects_malformed_output(raw):
+    assert lyrics_service._parse_translation(raw, 2) is None
+
+def test_translate_lyrics_returns_none_when_model_call_fails(monkeypatch):
+    def fail(payload):
+        raise synthesis_service.SynthesisError("AI service is busy", 503)
+    monkeypatch.setattr(lyrics_service, "_generate", fail)
+    assert lyrics_service.translate_lyrics(TRANSLATION_DRAFT) is None
+
+def test_regenerate_replaces_saved_ai_lyrics_and_its_translation_only_on_success(temp_db, monkeypatch):
+    track = {"track_id": "m1", "duration": 200}
+    old_lyrics = {"lines": [{"time": 1.0, "text": "Old"}]}
+    new_lyrics = {"lines": [{"time": 2.0, "text": "New"}]}
+    old_translation = {"language": "English", "required": True, "mode": "vi", "lines": [{"vi": "Cũ"}]}
+    lyrics_service.save_lyrics("m1", "ai", old_lyrics, old_translation)
+    monkeypatch.setattr(lyrics_service, "_transcribe_track", lambda t: new_lyrics["lines"])
+    monkeypatch.setattr(lyrics_service, "translate_lyrics", lambda lines, title=None: None)
+
+    assert lyrics_service.generate_lyrics(track) == {"source": "ai", "lyrics": old_lyrics, "translation": old_translation}
+    assert lyrics_service.generate_lyrics(track, regenerate=True) == {"source": "ai", "lyrics": new_lyrics, "translation": None}
+    assert lyrics_service.get_stored_lyrics("m1") == {"source": "ai", "lyrics": new_lyrics, "translation": None}
+
+    def fail(t):
+        raise synthesis_service.SynthesisError("AI service is busy", 503)
+    monkeypatch.setattr(lyrics_service, "_transcribe_track", fail)
+    with pytest.raises(synthesis_service.SynthesisError):
+        lyrics_service.generate_lyrics(track, regenerate=True)
+    assert lyrics_service.get_stored_lyrics("m1")["lyrics"] == new_lyrics
 
 def test_saved_lyrics_are_served_without_calling_lrclib(temp_db, monkeypatch):
     from backend.youtube import subscriptions
@@ -293,10 +433,11 @@ def test_saved_lyrics_are_served_without_calling_lrclib(temp_db, monkeypatch):
     lyrics = {"lines": [{"time": 12.1, "text": "Em ơi"}]}
     lyrics_service.save_lyrics("m1", "ai", lyrics)
     monkeypatch.setattr(lyrics_service, "fetch_lrclib", lambda track: pytest.fail("LRCLIB should not be called"))
+    monkeypatch.setattr(lyrics_service, "translate_lyrics", lambda lines, title=None: None)
 
     resp = client.get("/api/music/tracks/m1/lyrics", headers=headers)
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"source": "ai", "lyrics": lyrics}
+    assert resp.json() == {"source": "ai", "lyrics": lyrics, "translation": None}
 
 class _FakeLrclibResponse:
     def __init__(self, status_code, body):
@@ -315,7 +456,7 @@ def test_static_lrclib_text_is_not_saved_so_ai_stays_available(temp_db, monkeypa
 
     monkeypatch.setattr(lyrics_service.requests, "get", fake_get)
 
-    assert lyrics_service.find_lyrics(track) == {"source": None, "lyrics": None}
+    assert lyrics_service.find_lyrics(track) == {"source": None, "lyrics": None, "translation": None}
     assert lyrics_service.get_stored_lyrics("m1") is None
 
 def test_stored_static_row_does_not_block_timed_lrclib_match(temp_db, monkeypatch):
@@ -323,10 +464,85 @@ def test_stored_static_row_does_not_block_timed_lrclib_match(temp_db, monkeypatc
     lyrics_service.save_lyrics("m1", "lrclib", {"plain": "Old static row"})
     synced_item = {"syncedLyrics": "[00:12.10] Em ơi", "duration": 200}
     monkeypatch.setattr(lyrics_service.requests, "get", lambda url, **kwargs: _FakeLrclibResponse(200, synced_item))
+    monkeypatch.setattr(lyrics_service, "translate_lyrics", lambda lines, title=None: None)
 
     result = lyrics_service.find_lyrics(track)
     assert result["source"] == "lrclib"
     assert result["lyrics"] == {"lines": [{"time": 12.1, "text": "Em ơi"}]}
+
+def test_timed_lrclib_lyrics_are_translated_once_and_the_result_is_saved(temp_db, monkeypatch):
+    track = {"track_id": "m1", "title": "Song", "artist": "Artist", "duration": 200}
+    synced_item = {"syncedLyrics": "[00:12.10] Em ơi", "duration": 200}
+    monkeypatch.setattr(lyrics_service.requests, "get", lambda url, **kwargs: _FakeLrclibResponse(200, synced_item))
+    translation = {"language": "Vietnamese", "required": False, "mode": "none", "lines": []}
+    monkeypatch.setattr(lyrics_service, "translate_lyrics", lambda lines, title=None: translation)
+
+    assert lyrics_service.find_lyrics(track)["translation"] == translation
+    monkeypatch.setattr(lyrics_service, "translate_lyrics", lambda lines, title=None: pytest.fail("saved translation should be reused"))
+    assert lyrics_service.find_lyrics(track)["translation"] == translation
+
+def test_failed_translation_is_retried_on_next_read_then_saved(temp_db, monkeypatch):
+    track = {"track_id": "m1", "duration": 200}
+    lyrics = {"lines": [{"time": 1.0, "text": "Hello"}]}
+    translation = {"language": "English", "required": True, "mode": "vi", "lines": [{"vi": "Xin chào"}]}
+    lyrics_service.save_lyrics("m1", "ai", lyrics)
+
+    monkeypatch.setattr(lyrics_service, "translate_lyrics", lambda lines, title=None: None)
+    assert lyrics_service.find_lyrics(track) == {"source": "ai", "lyrics": lyrics, "translation": None}
+
+    monkeypatch.setattr(lyrics_service, "translate_lyrics", lambda lines, title=None: translation)
+    assert lyrics_service.find_lyrics(track) == {"source": "ai", "lyrics": lyrics, "translation": translation}
+    assert lyrics_service.get_stored_lyrics("m1")["translation"] == translation
+
+def test_translation_saved_before_titles_is_retranslated_on_next_read(temp_db, monkeypatch):
+    track = {"track_id": "m1", "title": "Bài hát", "duration": 200}
+    lyrics = {"lines": [{"time": 1.0, "text": "Hello"}]}
+    legacy = {"language": "English", "required": True, "mode": "vi", "lines": [{"vi": "Xin chào"}]}
+    lyrics_service.save_lyrics("m1", "ai", lyrics, legacy)
+    seen = {}
+
+    def translate(lines, title=None):
+        seen["title"] = title
+        return {"language": "English", "required": True, "mode": "vi", "title": {"vi": "Bài hát"}, "lines": [{"vi": "Xin chào"}]}
+
+    monkeypatch.setattr(lyrics_service, "translate_lyrics", translate)
+    assert lyrics_service.find_lyrics(track)["translation"]["title"] == {"vi": "Bài hát"}
+    assert seen["title"] == "Bài hát"
+
+def test_failed_retry_keeps_saved_translation_without_title(temp_db, monkeypatch):
+    track = {"track_id": "m1", "title": "Bài hát", "duration": 200}
+    lyrics = {"lines": [{"time": 1.0, "text": "Hello"}]}
+    legacy = {"language": "English", "required": True, "mode": "vi", "lines": [{"vi": "Xin chào"}]}
+    lyrics_service.save_lyrics("m1", "ai", lyrics, legacy)
+    monkeypatch.setattr(lyrics_service, "translate_lyrics", lambda lines, title=None: None)
+
+    assert lyrics_service.find_lyrics(track)["translation"] == legacy
+    assert lyrics_service.get_stored_lyrics("m1")["translation"] == legacy
+
+def test_translate_lyrics_sends_title_with_lines_to_the_model(monkeypatch):
+    sent = {}
+
+    def fake_generate(payload):
+        sent.update(json.loads(payload["contents"][0]["parts"][0]["text"]))
+        return '{"language": "English", "mode": "vi", "title": {"vi": "Bài hát"}, "lines": [{"i": 0, "vi": "Một"}, {"i": 1, "vi": "Hai"}]}'
+
+    monkeypatch.setattr(lyrics_service, "_generate", fake_generate)
+    translation = lyrics_service.translate_lyrics(TRANSLATION_DRAFT, "Song")
+    assert sent == {"title": "Song", "lines": [{"i": 0, "text": "我爱你"}, {"i": 1, "text": "你好"}]}
+    assert translation["title"] == {"vi": "Bài hát"}
+
+def test_translate_lyrics_skips_blank_lines_and_keeps_alignment(monkeypatch):
+    sent = {}
+
+    def fake_generate(payload):
+        sent.update(json.loads(payload["contents"][0]["parts"][0]["text"]))
+        return '{"language": "English", "mode": "vi", "title": null, "lines": [{"i": 0, "vi": "Một"}, {"i": 1, "vi": "Hai"}]}'
+
+    monkeypatch.setattr(lyrics_service, "_generate", fake_generate)
+    lines = [{"time": 1.0, "text": "One"}, {"time": 2.0, "text": "  "}, {"time": 3.0, "text": "Two"}, {"time": 4.0, "text": ""}]
+    translation = lyrics_service.translate_lyrics(lines)
+    assert sent == {"title": "", "lines": [{"i": 0, "text": "One"}, {"i": 1, "text": "Two"}]}
+    assert translation["lines"] == [{"vi": "Một"}, {"vi": ""}, {"vi": "Hai"}, {"vi": ""}]
 
 def _seed_yt_playlist(playlist_id, title, video_ids):
     with get_db() as conn:

@@ -8,11 +8,31 @@
 
 import Foundation
 
+/// A translated text: the song title or one lyric line. Pinyin is present only for Chinese lyrics.
+struct MyTubeTranslatedText: Decodable, Hashable, Sendable {
+
+    let vi: String
+    let pinyin: String?
+}
+
+/// The server's translation of the title and each line. `lines` follow the lyrics' order.
+struct MyTubeLyricsTranslation: Decodable, Hashable, Sendable {
+
+    let required: Bool
+    let mode: String
+    let title: MyTubeTranslatedText?
+    let lines: [MyTubeTranslatedText]
+
+    /// False when the lyrics are already Vietnamese, so there is no translation to switch to.
+    var isAvailable: Bool { required && !lines.isEmpty }
+}
+
 struct MyTubeLyricLine: Identifiable, Hashable, Sendable {
 
     let id: Int
     let time: Double
     let text: String
+    var translation: MyTubeTranslatedText? = nil
 }
 
 enum MyTubeLyrics: Sendable {
@@ -39,7 +59,10 @@ struct MyTubeLyricsResponse: Decodable, Sendable {
         let instrumental: Bool?
     }
 
+    /// `ai` when the server generated the lyrics, `lrclib` for LRCLIB lyrics, and nil when the server has none.
+    let source: String?
     let lyrics: Payload?
+    let translation: MyTubeLyricsTranslation?
 
     /// Nil when the server has no lyrics for the track.
     var value: MyTubeLyrics? {
@@ -48,8 +71,15 @@ struct MyTubeLyricsResponse: Decodable, Sendable {
         if payload.instrumental == true { return .instrumental }
 
         if let lines = payload.lines, !lines.isEmpty {
-            let ordered = lines.sorted { $0.time < $1.time }
-            return .synced(ordered.enumerated().map { MyTubeLyricLine(id: $0.offset, time: $0.element.time, text: $0.element.text) })
+            // Pair each translated line with its original before sorting by time, since the server's order may differ.
+            var translated: [MyTubeTranslatedText]?
+            if let translation, translation.isAvailable, translation.lines.count == lines.count {
+                translated = translation.lines
+            }
+            let ordered = lines.enumerated().sorted { $0.element.time < $1.element.time }
+            return .synced(ordered.enumerated().map { index, entry in
+                MyTubeLyricLine(id: index, time: entry.element.time, text: entry.element.text, translation: translated?[entry.offset])
+            })
         }
 
         if let plain = payload.plain?.trimmingCharacters(in: .whitespacesAndNewlines), !plain.isEmpty {
@@ -57,4 +87,19 @@ struct MyTubeLyricsResponse: Decodable, Sendable {
         }
         return nil
     }
+
+    /// Nil when the server has no lyrics for the track.
+    var result: MyTubeLyricsResult? {
+        guard let lyricsValue = value else { return nil }
+        return MyTubeLyricsResult(lyrics: lyricsValue, canRegenerate: source == "ai" || source == "lrclib", translation: translation)
+    }
+}
+
+/// Lyrics from a lookup or generation, with where they came from and the translation saved with them.
+struct MyTubeLyricsResult: Sendable {
+
+    let lyrics: MyTubeLyrics
+    /// Regenerate works for AI lyrics and LRCLIB lyrics, since LRCLIB timing can drift.
+    let canRegenerate: Bool
+    let translation: MyTubeLyricsTranslation?
 }
