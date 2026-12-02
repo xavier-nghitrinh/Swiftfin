@@ -773,22 +773,27 @@ private struct MyTubeNowPlayingScreen: View {
             )
             .ignoresSafeArea()
 
-            VStack(spacing: 0) {
-                MyTubeLyricsPane()
-                    .frame(maxWidth: 1200, maxHeight: .infinity)
-                    .padding(.top, 80)
+            // Edge spacing is a share of the screen height, so the title and progress bar sit near the edges on any TV.
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    MyTubeLyricsPane()
+                        .frame(maxWidth: 1200, maxHeight: .infinity)
+                        .padding(.top, geometry.size.height * 0.03)
 
-                MyTubeWaveformView(colors: palette.colors, isPlaying: player.isPlaying)
-                    .frame(maxWidth: 1400)
-                    .frame(height: 240)
-                    .padding(.horizontal, 60)
-                    .padding(.vertical, 60)
+                    MyTubeWaveformView(colors: palette.colors, isPlaying: player.isPlaying)
+                        .frame(maxWidth: 1400)
+                        .frame(height: 100)
+                        .padding(.horizontal, 60)
+                        .padding(.vertical, 20)
 
-                MyTubeMusicProgressBar(clock: player.clock)
-                    .frame(maxWidth: 1400)
-                    .padding(.horizontal, 60)
-                    .padding(.bottom, 40)
+                    MyTubeMusicProgressBar(clock: player.clock)
+                        .frame(maxWidth: 1400)
+                        .padding(.horizontal, 60)
+                        .padding(.bottom, geometry.size.height * 0.025)
+                }
+                .frame(width: geometry.size.width, height: geometry.size.height)
             }
+            .ignoresSafeArea()
         }
         .onAppear {
             // Stops tvOS starting the screensaver while lyrics and the waveform are on screen.
@@ -856,13 +861,37 @@ private struct MyTubeLyricsPane: View {
     @State
     private var regenerateError: String?
 
+    /// The lyrics buttons dim after a few seconds without interaction. Focusing one brings it back.
+    private enum LyricsControl: Hashable {
+        case translation
+        case regenerate
+    }
+
+    @FocusState
+    private var focusedControl: LyricsControl?
+
+    @State
+    private var controlsIdle = false
+
+    @State
+    private var controlsWakeToken = 0
+
     private var isRegenerating: Bool {
         guard let trackId = player.currentTrack?.id else { return false }
         return regeneratingTrackId == trackId
     }
 
+    /// The translation on screen, or nil when the original is showing.
+    private var activeTranslation: MyTubeLyricsTranslation? {
+        guard showsTranslation, case let .ready(result) = status,
+              let translation = result.translation, translation.isAvailable else { return nil }
+        return translation
+    }
+
     var body: some View {
         VStack(spacing: 20) {
+            titleHeader
+
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -870,9 +899,18 @@ private struct MyTubeLyricsPane: View {
                 controls(for: result)
             }
         }
+        .onChange(of: focusedControl) { _, _ in
+            wakeControls()
+        }
+        .task(id: controlsWakeToken) {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled else { return }
+            controlsIdle = true
+        }
         .task(id: player.currentTrack?.id) {
             status = .loading
             regenerateError = nil
+            wakeControls()
             guard let track = player.currentTrack else { return }
 
             do {
@@ -881,6 +919,7 @@ private struct MyTubeLyricsPane: View {
 
                 if let result {
                     status = .ready(result)
+                    wakeControls()
                 } else {
                     status = .missing(nil)
                 }
@@ -888,6 +927,49 @@ private struct MyTubeLyricsPane: View {
                 guard !Task.isCancelled else { return }
                 status = .missing(error.localizedDescription)
             }
+        }
+    }
+
+    /// Restarts the idle timer, so the lyrics buttons are at full strength for a few seconds.
+    private func wakeControls() {
+        controlsIdle = false
+        controlsWakeToken += 1
+    }
+
+    /// The song title is always on screen. With a translation, the original is on the left and the translation on the right, like the lyrics rows.
+    @ViewBuilder
+    private var titleHeader: some View {
+        let title = player.currentTrack?.title ?? ""
+
+        if let translation = activeTranslation {
+            HStack(alignment: .top, spacing: 60) {
+                Text(title)
+                    .font(.system(size: 36, weight: .bold))
+                    .multilineTextAlignment(.trailing)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    if let pinyin = translation.title?.pinyin, !pinyin.isEmpty {
+                        Text(pinyin)
+                            .font(.system(size: 24))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if let vi = translation.title?.vi, !vi.isEmpty {
+                        Text(vi)
+                            .font(.system(size: 36, weight: .bold))
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .lineLimit(2)
+        } else {
+            Text(title)
+                .font(.system(size: 36, weight: .bold))
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity)
         }
     }
 
@@ -924,8 +1006,6 @@ private struct MyTubeLyricsPane: View {
         case let .synced(lines):
             if showsTranslation, let translation = result.translation, translation.isAvailable {
                 MyTubeSideBySideLyrics(
-                    title: player.currentTrack?.title ?? "",
-                    translation: translation,
                     lines: lines,
                     clock: player.clock
                 )
@@ -950,9 +1030,11 @@ private struct MyTubeLyricsPane: View {
     }
 
     /// Translation and Regenerate sit under the lyrics. Each one appears only when it applies.
+    /// They dim after a few idle seconds, and stay at full strength while focused.
     @ViewBuilder
     private func controls(for result: MyTubeLyricsResult) -> some View {
         let hasTranslation = result.translation?.isAvailable == true
+        let isDimmed = controlsIdle && focusedControl == nil
 
         if hasTranslation || result.canRegenerate {
             VStack(spacing: 14) {
@@ -960,10 +1042,12 @@ private struct MyTubeLyricsPane: View {
                     if hasTranslation {
                         Button {
                             showsTranslation.toggle()
+                            wakeControls()
                         } label: {
                             Text(showsTranslation ? "Show original" : "Show translation")
                         }
                         .buttonStyle(MyTubeCompactButtonStyle())
+                        .focused($focusedControl, equals: .translation)
                     }
 
                     if result.canRegenerate {
@@ -975,8 +1059,11 @@ private struct MyTubeLyricsPane: View {
                         }
                         .buttonStyle(MyTubeCompactButtonStyle())
                         .disabled(isRegenerating)
+                        .focused($focusedControl, equals: .regenerate)
                     }
                 }
+                .opacity(isDimmed ? 0.3 : 1)
+                .animation(.easeInOut(duration: 0.4), value: isDimmed)
 
                 if let regenerateError {
                     Text(regenerateError)
@@ -1113,12 +1200,10 @@ private struct MyTubeSyncedLyrics: View {
     }
 }
 
-/// The original lyrics on the left and the translation on the right, one row per line, under the song title.
+/// The translation on the right of each original line, in the same rows as the lyrics. The title sits above it in the lyrics pane.
 /// Rows stay in step with the song the same way the single-column lyrics do.
 private struct MyTubeSideBySideLyrics: View {
 
-    let title: String
-    let translation: MyTubeLyricsTranslation
     let lines: [MyTubeLyricLine]
 
     @ObservedObject
@@ -1129,50 +1214,25 @@ private struct MyTubeSideBySideLyrics: View {
     }
 
     var body: some View {
-        VStack(spacing: 24) {
-            header
-
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 24) {
-                        ForEach(lines) { line in
-                            row(line)
-                                .id(line.id)
-                        }
-                    }
-                    .padding(.vertical, 120)
-                    .animation(.easeInOut(duration: 0.25), value: activeIndex)
-                }
-                .onChange(of: activeIndex, initial: true) { _, index in
-                    guard let index else { return }
-                    withAnimation(.easeInOut(duration: 0.5)) {
-                        proxy.scrollTo(index, anchor: .center)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 24) {
+                    ForEach(lines) { line in
+                        row(line)
+                            .id(line.id)
                     }
                 }
-                .lyricsFade()
+                .padding(.vertical, 120)
+                .animation(.easeInOut(duration: 0.25), value: activeIndex)
             }
+            .onChange(of: activeIndex, initial: true) { _, index in
+                guard let index else { return }
+                withAnimation(.easeInOut(duration: 0.5)) {
+                    proxy.scrollTo(index, anchor: .center)
+                }
+            }
+            .lyricsFade()
         }
-    }
-
-    private var header: some View {
-        VStack(spacing: 8) {
-            Text(title)
-                .font(.system(size: 36, weight: .bold))
-
-            if let pinyin = translation.title?.pinyin, !pinyin.isEmpty {
-                Text(pinyin)
-                    .font(.system(size: 24))
-                    .foregroundStyle(.secondary)
-            }
-
-            if let vi = translation.title?.vi, !vi.isEmpty {
-                Text(vi)
-                    .font(.system(size: 28))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
     }
 
     private func row(_ line: MyTubeLyricLine) -> some View {
