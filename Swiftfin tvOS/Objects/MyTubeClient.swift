@@ -107,9 +107,15 @@ final class MyTubeClient {
 
     // MARK: - GET Requests
 
-    func getContinueWatching() async throws -> MyTubeFeedResponse {
+    func getContinueWatching(mode: MyTubeContinueMode = .inProgress) async throws -> MyTubeFeedResponse {
         let base = try baseURL()
-        let url = base.appendingPathComponent("home").appendingPathComponent("continue-watching")
+        var components = URLComponents(
+            url: base.appendingPathComponent("home").appendingPathComponent("continue-watching"),
+            resolvingAgainstBaseURL: true
+        )
+        components?.queryItems = [URLQueryItem(name: "mode", value: mode.rawValue)]
+
+        guard let url = components?.url else { throw MyTubeError.invalidURL }
         return try await fetch(url)
     }
 

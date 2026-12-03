@@ -22,6 +22,13 @@ _LIBRARY_SOURCE = """
     JOIN user_yt_subscriptions s ON s.source_id = p.playlist_id AND s.kind = 'playlist' AND s.user_id = ?
     GROUP BY v.video_id
 """
+# Any stored video can be played and added to a playlist, including ones outside the library. Takes no parameters.
+_VIDEO_SOURCE = """
+    SELECT v.video_id AS track_id, v.title, v.channel_name AS artist, NULL AS source_group,
+        v.thumbnail_url AS image_url, v.duration,
+        CAST(NULLIF(SUBSTR(v.upload_date, 1, 4), '') AS INTEGER) AS release_year
+    FROM yt_videos v
+"""
 _TRACK_COLUMNS = """
     t.track_id, t.title, t.artist, t.source_group, t.image_url, t.duration, t.release_year,
     COALESCE(u.favorite, 0) AS favorite, COALESCE(u.play_count, 0) AS play_count,
@@ -218,19 +225,19 @@ class MusicService:
             )
 
     @staticmethod
-    def track_exists(user_id: str, track_id: str) -> bool:
+    def track_exists(track_id: str) -> bool:
         with get_db() as conn:
             return conn.execute(
-                f"SELECT 1 FROM ({_LIBRARY_SOURCE}) t WHERE t.track_id = ?",
-                (user_id, track_id),
+                f"SELECT 1 FROM ({_VIDEO_SOURCE}) t WHERE t.track_id = ?",
+                (track_id,),
             ).fetchone() is not None
 
     @staticmethod
-    def get_track(user_id: str, track_id: str) -> Optional[Dict[str, Any]]:
+    def get_track(track_id: str) -> Optional[Dict[str, Any]]:
         with get_db() as conn:
             row = conn.execute(
-                f"SELECT t.track_id, t.title, t.artist, t.duration FROM ({_LIBRARY_SOURCE}) t WHERE t.track_id = ?",
-                (user_id, track_id),
+                f"SELECT t.track_id, t.title, t.artist, t.duration FROM ({_VIDEO_SOURCE}) t WHERE t.track_id = ?",
+                (track_id,),
             ).fetchone()
         return dict(row) if row else None
 
@@ -274,6 +281,11 @@ class MusicService:
         return cursor.fetchone() is not None
 
     @classmethod
+    def owns_playlist(cls, user_id: str, playlist_id: str) -> bool:
+        with get_db() as conn:
+            return cls._owns_playlist(conn.cursor(), user_id, playlist_id)
+
+    @classmethod
     def create_playlist(cls, user_id: str, name: str) -> Dict[str, Any]:
         playlist_id = uuid.uuid4().hex
         now = now_iso()
@@ -299,11 +311,11 @@ class MusicService:
             cursor.execute(f"""
                 SELECT i.item_id, {_TRACK_COLUMNS}
                 FROM music_playlist_items i
-                JOIN ({_LIBRARY_SOURCE}) t ON t.track_id = i.track_id
+                JOIN ({_VIDEO_SOURCE}) t ON t.track_id = i.track_id
                 LEFT JOIN user_music u ON u.track_id = t.track_id AND u.user_id = ?
                 WHERE i.playlist_id = ?
                 ORDER BY i.item_id
-            """, (user_id, user_id, playlist_id))
+            """, (user_id, playlist_id))
             playlist["tracks"] = [cls._track_dict(r) for r in cursor.fetchall()]
             playlist["track_count"] = len(playlist["tracks"])
             return playlist
@@ -338,7 +350,7 @@ class MusicService:
             cursor = conn.cursor()
             if not cls._owns_playlist(cursor, user_id, playlist_id):
                 return False
-            cursor.execute(f"SELECT 1 FROM ({_LIBRARY_SOURCE}) t WHERE t.track_id = ?", (user_id, track_id))
+            cursor.execute(f"SELECT 1 FROM ({_VIDEO_SOURCE}) t WHERE t.track_id = ?", (track_id,))
             if not cursor.fetchone():
                 return False
             now = now_iso()

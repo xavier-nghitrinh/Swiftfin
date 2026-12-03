@@ -431,3 +431,19 @@ struct MyTubeMusicPlaylistsResponse: Decodable, Sendable {
 
     let playlists: [MyTubeMusicPlaylist]
 }
+
+/// Tabs for the YouTube "Continue Watching" shelf; raw values match the backend `mode` query parameter.
+enum MyTubeContinueMode: String, CaseIterable, Identifiable, Sendable {
+
+    case inProgress = "in_progress"
+    case recent
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .inProgress: "Continue Watching"
+        case .recent: "Recently Watched"
+        }
+    }
+}

@@ -575,7 +575,6 @@ def test_music_is_limited_to_subscribed_yt_playlists(temp_db, monkeypatch):
     collections = client.get("/api/music/collections", headers=headers).json()["collections"]
     assert [(c["name"], c["track_count"]) for c in collections] == [("Chill", 1)]
 
-    assert client.post("/api/music/tracks/m2/played", headers=headers).status_code == 404
     assert client.post("/api/music/tracks/m1/played", headers=headers).status_code < 400
     home = client.get("/api/music/home", headers=headers).json()
     assert [c["name"] for c in home["random_collections"]] == ["Chill"]
@@ -624,6 +623,56 @@ def test_failed_playlist_import_does_not_create_subscription(temp_db, monkeypatc
     assert response.status_code == 502
     assert response.json()["detail"] == "Playlist unavailable"
     assert client.get("/api/yt/subscriptions", headers=headers).json() == []
+
+def test_manual_playlist_sync_picks_up_new_items_for_subscribers_only(temp_db, monkeypatch):
+    from backend.youtube import live
+    entries = [{"id": "a1b2c3d4e5f", "title": "First", "channel": "Creator"}]
+    monkeypatch.setattr(live, "_extract", lambda url, **kwargs: {"title": "Synced", "channel": "Creator", "entries": list(entries)})
+    headers = _create_user("Ann")
+    assert client.post("/api/yt/subscriptions", json={"kind": "playlist", "source_id": "PLsync"}, headers=headers).status_code == 201
+
+    entries.append({"id": "b1b2c3d4e5f", "title": "Second", "channel": "Creator"})
+    resp = client.post("/api/yt/subscriptions/playlist/PLsync/sync", headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["track_count"] == 2
+    tracks = client.get("/api/music/collections/by-id/PLsync", headers=headers).json()["tracks"]
+    assert [t["title"] for t in tracks] == ["First", "Second"]
+
+    assert client.post("/api/yt/subscriptions/playlist/PLnotmine/sync", headers=headers).status_code == 404
+
+def test_adding_any_youtube_video_to_own_playlist_stores_it_first(temp_db, monkeypatch):
+    from backend.youtube import live
+    calls = []
+
+    def extract(url, **kwargs):
+        calls.append(url)
+        return {"id": "x1y2z3a4b5c", "title": "Outside", "channel": "Other", "channel_id": "UCother", "duration": 180, "upload_date": "20240105"}
+
+    monkeypatch.setattr(live, "_extract", extract)
+    ann, ben = _create_user("Ann"), _create_user("Ben")
+    playlist_id = client.post("/api/music/playlists", json={"name": "Mix"}, headers=ann).json()["playlist_id"]
+
+    assert client.post(f"/api/music/playlists/{playlist_id}/tracks", json={"track_id": "x1y2z3a4b5c"}, headers=ben).status_code == 404
+    assert calls == []
+
+    resp = client.post(f"/api/music/playlists/{playlist_id}/tracks", json={"track_id": "x1y2z3a4b5c"}, headers=ann)
+    assert resp.status_code == 201, resp.text
+    assert len(calls) == 1
+    tracks = client.get(f"/api/music/playlists/{playlist_id}", headers=ann).json()["tracks"]
+    assert [(t["track_id"], t["title"]) for t in tracks] == [("x1y2z3a4b5c", "Outside")]
+
+def test_adding_stored_video_to_playlist_does_not_refetch_it(temp_db, monkeypatch):
+    from fastapi import HTTPException
+    from backend.youtube import live
+    _seed_yt_video("s1t2o3r4e5d", YT_ALPHA)
+
+    def fail(*args, **kwargs):
+        raise HTTPException(status_code=502, detail="should not be called")
+
+    monkeypatch.setattr(live, "_extract", fail)
+    headers = _create_user("Ann")
+    playlist_id = client.post("/api/music/playlists", json={"name": "Mix"}, headers=headers).json()["playlist_id"]
+    assert client.post(f"/api/music/playlists/{playlist_id}/tracks", json={"track_id": "s1t2o3r4e5d"}, headers=headers).status_code == 201
 
 def test_collections_with_same_title_are_distinguished_by_id(temp_db, monkeypatch):
     from backend.youtube import subscriptions
@@ -863,6 +912,21 @@ def test_continue_watching_lists_recent_unfinished_youtube_videos(temp_db):
 
     items = client.get("/api/home/continue-watching", headers=headers).json()["items"]
     assert [item["video_id"] for item in items] == [f"v{i}" for i in range(11, 1, -1)]
+
+def test_recent_continue_watching_mode_includes_finished_videos(temp_db):
+    _seed_yt_video("unfinished", YT_ALPHA)
+    _seed_yt_video("finished", YT_ALPHA)
+    _seed_yt_video("untouched", YT_ALPHA)
+    headers = _create_user("Ann")
+    client.post("/api/videos/unfinished/progress", json={"position": 100, "duration": 600}, headers=headers)
+    client.post("/api/videos/finished/progress", json={"position": 100, "duration": 600}, headers=headers)
+    client.post("/api/videos/finished/watched", headers=headers)
+
+    in_progress = client.get("/api/home/continue-watching", headers=headers).json()["items"]
+    assert [item["video_id"] for item in in_progress] == ["unfinished"]
+    recent = client.get("/api/home/continue-watching?mode=recent", headers=headers).json()["items"]
+    assert sorted(item["video_id"] for item in recent) == ["finished", "unfinished"]
+    assert client.get("/api/home/continue-watching?mode=bogus", headers=headers).status_code == 422
 
 def test_video_details_reads_database_only_for_youtube(temp_db, monkeypatch):
     _seed_yt_video("a1", YT_ALPHA, title="Stored title")

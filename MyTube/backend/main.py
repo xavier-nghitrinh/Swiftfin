@@ -20,6 +20,7 @@ from backend.jellyfin_client import jellyfin
 from backend.synthesis_service import SynthesisError, ask_video_question, load_video_ai, synthesize_subtitle, transcribe_audio
 from backend.lyrics_service import find_lyrics, generate_lyrics
 from backend.youtube.router import build_router
+from backend.youtube.subscriptions import ensure_video_stored
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("mytube.api")
@@ -118,9 +119,9 @@ def get_home_feed(
     return FeedService.get_home_feed(user["user_id"], limit=limit, offset=offset, unplayed_only=unplayed_only)
 
 @app.get("/api/home/continue-watching")
-def get_continue_watching(user: Dict[str, Any] = Depends(get_current_user)):
-    """The user's 10 most recently played YouTube videos that are started but not finished."""
-    return FeedService.get_continue_watching(user["user_id"])
+def get_continue_watching(mode: Literal["in_progress", "recent"] = "in_progress", user: Dict[str, Any] = Depends(get_current_user)):
+    """The user's 10 most recently played YouTube videos. mode=in_progress lists started but unfinished ones; mode=recent lists every played one."""
+    return FeedService.get_continue_watching(user["user_id"], mode=mode)
 
 @app.get("/api/videos/{video_id}/details")
 def get_video_details(video_id: str, user: Dict[str, Any] = Depends(get_current_user)):
@@ -366,7 +367,7 @@ def list_music_favorites(user: Dict[str, Any] = Depends(get_current_user)):
 
 @app.put("/api/music/tracks/{track_id}/favorite")
 def set_music_favorite(track_id: str, payload: MusicFavoritePayload, user: Dict[str, Any] = Depends(get_current_user)):
-    if not MusicService.track_exists(user["user_id"], track_id):
+    if not MusicService.track_exists(track_id):
         raise HTTPException(status_code=404, detail="Track not found")
     MusicService.set_favorite(user["user_id"], track_id, payload.favorite)
     return {"track_id": track_id, "favorite": payload.favorite}
@@ -374,7 +375,7 @@ def set_music_favorite(track_id: str, payload: MusicFavoritePayload, user: Dict[
 @app.post("/api/music/tracks/{track_id}/played")
 def record_music_play(track_id: str, user: Dict[str, Any] = Depends(get_current_user)):
     """Count a play once the listener has heard enough of the track (the client decides when)."""
-    if not MusicService.track_exists(user["user_id"], track_id):
+    if not MusicService.track_exists(track_id):
         raise HTTPException(status_code=404, detail="Track not found")
     MusicService.record_play(user["user_id"], track_id)
     return {"status": "ok"}
@@ -382,7 +383,7 @@ def record_music_play(track_id: str, user: Dict[str, Any] = Depends(get_current_
 @app.get("/api/music/tracks/{track_id}/lyrics")
 def get_music_lyrics(track_id: str, user: Dict[str, Any] = Depends(get_current_user)):
     """Lyrics saved for this track, else LRCLIB's synced lyrics, plus their Vietnamese translation (and Pinyin for Chinese) of the lyrics and the song title when one exists. Returns null lyrics when neither exists."""
-    track = MusicService.get_track(user["user_id"], track_id)
+    track = MusicService.get_track(track_id)
     if track is None:
         raise HTTPException(status_code=404, detail="Track not found")
     return find_lyrics(track)
@@ -390,7 +391,7 @@ def get_music_lyrics(track_id: str, user: Dict[str, Any] = Depends(get_current_u
 @app.post("/api/music/tracks/{track_id}/lyrics/generate")
 def generate_music_lyrics(track_id: str, regenerate: bool = False, user: Dict[str, Any] = Depends(get_current_user)):
     """Create timed lyrics from the track audio with AI, then save them for every user. Takes minutes. regenerate=true replaces saved lyrics only when the new run succeeds."""
-    track = MusicService.get_track(user["user_id"], track_id)
+    track = MusicService.get_track(track_id)
     if track is None:
         raise HTTPException(status_code=404, detail="Track not found")
     try:
@@ -433,6 +434,9 @@ def delete_music_playlist(playlist_id: str, user: Dict[str, Any] = Depends(get_c
 
 @app.post("/api/music/playlists/{playlist_id}/tracks", status_code=201)
 def add_music_playlist_track(playlist_id: str, payload: MusicPlaylistTrackPayload, user: Dict[str, Any] = Depends(get_current_user)):
+    if not MusicService.owns_playlist(user["user_id"], playlist_id):
+        raise HTTPException(status_code=404, detail="Playlist not found")
+    ensure_video_stored(payload.track_id)
     if not MusicService.add_playlist_track(user["user_id"], playlist_id, payload.track_id):
         raise HTTPException(status_code=404, detail="Playlist or track not found")
     return {"status": "ok"}

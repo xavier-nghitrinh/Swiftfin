@@ -22,13 +22,14 @@ For Jellyfin credentials, user/library IDs, and migration steps, see [JELLYFIN_S
    - Mixed chronologically by original YouTube upload date (`upload_date DESC`).
    - Auto-hides watched videos from feed once remaining playback time is **< 30 seconds**.
    - Filter chips: `Unwatched` vs `All Videos`.
-   - **Continue Watching:** the 10 most recently watched YouTube videos that are started but not yet marked watched (`/api/home/continue-watching`).
-   - **Channel filter:** set on a channel page, per user and per channel, and applied to that channel's videos on the Home feed. Options: video name contains keywords (case-insensitive, `|` means OR), min and max length in minutes, and min view count. Stored via `GET`/`PUT /api/yt/channels/{channel_id}/filter`.
+   - **Continue Watching:** the 10 most recently watched YouTube videos that are started but not yet marked watched (`/api/home/continue-watching`). A tab switch shows **Recently Watched** instead (`?mode=recent`): every played YouTube video, finished or not. Both tabs stay available, and show an empty message when they have nothing.
+   - **Add to playlist:** the tile menu of any YouTube video has "Add to playlist", which lists your Music playlists. Adding a video stores its metadata first, so any YouTube video can join a playlist, not only videos from your subscriptions.
+      - The Apple TV app has the same Continue Watching / Recently Watched tabs and "Add to Playlist" action. It can only add to existing playlists, since creating one is done on the web.   - **Channel filter:** set on a channel page, per user and per channel, and applied to that channel's videos on the Home feed. Options: video name contains keywords (case-insensitive, `|` means OR), min and max length in minutes, and min view count. Stored via `GET`/`PUT /api/yt/channels/{channel_id}/filter`.
 
 2. **YouTube Search, Channels and Playlists:**
    - Search YouTube for videos, channels and playlists from the YouTube tab.
    - The top search box searches the panel you are on: YouTube, Movies and Shows (by title), or Music (songs). Click the microphone beside it to dictate a query: recording stops after 60 seconds or when you click again, and the transcript is added to the box for review. Press Enter to search. Dictation needs HTTPS or localhost in the browser.
-   - Open a channel or playlist to subscribe or unsubscribe. Playlists can also be added to Music as collections, or added from Music > Collections by pasting a public YouTube playlist URL. Use a collection's more menu to remove it.
+   - Open a channel or playlist to subscribe or unsubscribe. Playlists can also be added to Music as collections, or added from Music > Collections by pasting a public YouTube playlist URL. Use a collection's more menu to sync it now or remove it. Playlist changes made on YouTube after it was added only appear once the `youtube_metadata_extractor` runs (every 2 hours by default), or after a manual "Sync now".
    - Adding a playlist imports up to 200 accessible videos immediately using flat metadata; the metadata extractor refreshes it later and fills in additional video details. An import failure is reported without adding the collection.
 
 3. **Movies Browser:**
@@ -138,7 +139,9 @@ MyTube searches, browses and streams YouTube itself through `backend/youtube/`. 
 
 - Search and browse: `GET /api/yt/search?q=&sort=`, `GET /api/yt/search/channels?q=`, `GET /api/yt/channel?ref=&sort=`, `GET /api/yt/channel/search?ref=&q=`, `GET /api/yt/channel/playlists?ref=`, `GET /api/yt/playlist/{playlist_id}`, `GET /api/yt/related/{video_id}`, `GET /api/yt/video/{video_id}`, `GET /api/yt/video/{video_id}/subtitle`.
 - HLS: `GET /api/yt/hls/{video_id}/master.m3u8` (video), `GET /api/yt/hls/{video_id}/audio.m3u8` (audio only), plus the track playlists and segments under `/tracks/`.
-- Subscriptions (per user, `X-MyTube-User` header): `GET /api/yt/subscriptions`, `POST /api/yt/subscriptions` with `{"kind": "channel" | "playlist", "source_id": "..."}`, `DELETE /api/yt/subscriptions/{kind}/{source_id}`.
+- Subscriptions (per user, `X-MyTube-User` header): `GET /api/yt/subscriptions`, `POST /api/yt/subscriptions` with `{"kind": "channel" | "playlist", "source_id": "..."}`, `DELETE /api/yt/subscriptions/{kind}/{source_id}`, `POST /api/yt/subscriptions/playlist/{source_id}/sync` (re-reads a subscribed playlist from YouTube now).
+- Music playlists add tracks by YouTube video id: `POST /api/music/playlists/{playlist_id}/tracks` with `{"track_id": "..."}`. The video's metadata is stored first if it is not already known (404 for playlists you do not own).
+- Continue Watching: `GET /api/home/continue-watching?mode=in_progress|recent` (default `in_progress`).
 - Playback: `GET /api/videos/{video_id}/playback?mode=video|audio` returns the HLS URL for YouTube ids. Progress and watched endpoints store YouTube progress with `media_type = 'youtube'`.
 
 Subscribed channels and playlists are refreshed into `yt_channels`, `yt_playlists`, `yt_videos` and `yt_playlist_items` by the metadata extractor. See `youtube_metadata_extractor/README.md`:

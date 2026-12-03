@@ -1839,6 +1839,17 @@ video {
   letter-spacing: -0.3px;
 }
 
+.yt-continue-tabs {
+  display: flex;
+  gap: 8px;
+}
+
+.yt-continue-empty {
+  margin: 0;
+  padding: 8px 4px;
+  color: var(--text-muted);
+}
+
 .shelf-track {
   display: flex;
   gap: 14px;

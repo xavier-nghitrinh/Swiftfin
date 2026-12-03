@@ -136,6 +136,11 @@ def build_router(current_user: Callable[..., Dict[str, Any]]) -> APIRouter:
         )
         return {"kind": payload.kind, "source_id": payload.source_id}
 
+    @router.post("/subscriptions/playlist/{source_id}/sync")
+    def sync_subscribed_playlist(source_id: str, user: Dict[str, Any] = Depends(current_user)):
+        track_count = subscriptions.sync_playlist(user["user_id"], source_id)
+        return {"kind": "playlist", "source_id": source_id, "track_count": track_count}
+
     @router.delete("/subscriptions/{kind}/{source_id}", status_code=204)
     def unsubscribe(kind: str, source_id: str, user: Dict[str, Any] = Depends(current_user)):
         subscriptions.unsubscribe(user["user_id"], kind, source_id)

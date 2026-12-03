@@ -11,6 +11,7 @@ const App = {
   currentWatchData: null,
   upNextSource: 'feed', // 'feed' or 'channel'
   youtubeUnwatchedOnly: true, // Shared Unwatched / All Videos toggle for YouTube, Channel and Movies
+  ytContinueMode: 'in_progress', // Continue Watching shelf: 'in_progress' or 'recent'
   searchQuery: '',
   searchScope: 'youtube', // panel the search runs against
   searchScopes: {
@@ -186,6 +187,22 @@ const App = {
     });
 
     // 2-Option Popover Menu actions
+    document.getElementById('popover-opt-playlist').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const video = this.popoverVideo;
+      this.hidePopover();
+      if (!video) return;
+      MusicPlayer.openPlaylistPicker({ track_id: video.video_id, title: video.title });
+    });
+
+    document.querySelectorAll('#yt-continue-tabs .chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        if (chip.dataset.mode === this.ytContinueMode) return;
+        this.ytContinueMode = chip.dataset.mode;
+        this.renderYtContinueShelf();
+      });
+    });
+
     document.getElementById('popover-opt-watched').addEventListener('click', async (e) => {
       e.stopPropagation();
       const video = this.popoverVideo;
@@ -1083,17 +1100,34 @@ const App = {
     const more = this.musicIconButton(`More options for ${collection.name}`, this.musicIcons.more, 'music-collection-more');
     more.addEventListener('click', () => {
       document.getElementById('music-playlist-menu-title').textContent = collection.name;
+      const sync = this.musicEl('button', 'music-picker-item', 'Sync now');
+      sync.type = 'button';
+      sync.addEventListener('click', () => {
+        this.closePlaylistMenu();
+        this.syncMusicCollection(collection);
+      });
       const remove = this.musicEl('button', 'music-picker-item', 'Remove from Music');
       remove.type = 'button';
       remove.addEventListener('click', () => {
         this.closePlaylistMenu();
         this.removeMusicCollection(collection);
       });
-      document.getElementById('music-playlist-menu-list').replaceChildren(remove);
+      document.getElementById('music-playlist-menu-list').replaceChildren(sync, remove);
       document.getElementById('music-playlist-menu').style.display = 'flex';
     });
     wrapper.append(card, more);
     return wrapper;
+  },
+
+  async syncMusicCollection(collection) {
+    this.showToast(`Syncing ${collection.name}...`);
+    try {
+      const { track_count } = await api.syncYtPlaylist(collection.playlist_id);
+      this.renderMusicRoute(window.location.hash);
+      this.showToast(`Synced ${this.countLabel(track_count, 'song')}`);
+    } catch (err) {
+      this.showToast(err.message);
+    }
   },
 
   async removeMusicCollection(collection) {
@@ -1619,9 +1653,22 @@ const App = {
   async renderYtContinueShelf() {
     this.ytContinueShelf.style.display = 'none';
     this.ytContinueTrack.innerHTML = '';
+    const mode = this.ytContinueMode;
+    document.querySelectorAll('#yt-continue-tabs .chip').forEach((chip) => {
+      const active = chip.dataset.mode === mode;
+      chip.classList.toggle('active', active);
+      chip.setAttribute('aria-selected', String(active));
+    });
     try {
-      const data = await api.getContinueWatching(10);
-      if (this.currentRoute !== 'home' || data.items.length === 0) return;
+      const data = await api.getContinueWatching(10, mode);
+      if (this.currentRoute !== 'home' || mode !== this.ytContinueMode) return;
+      // Shown once loaded, so both tabs stay reachable even when one list is empty.
+      if (data.items.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'yt-continue-empty';
+        empty.textContent = mode === 'recent' ? 'No recently watched videos yet.' : 'Nothing in progress.';
+        this.ytContinueTrack.appendChild(empty);
+      }
       data.items.forEach((video) => this.ytContinueTrack.appendChild(this.createVideoCard(video)));
       this.ytContinueShelf.style.display = '';
     } catch (err) {
@@ -2143,13 +2190,15 @@ const App = {
     document.getElementById('popover-watched-text').textContent = video.watched
       ? 'Mark as Unwatched'
       : 'Mark as Watched';
+    // Only YouTube videos can be added to a playlist; movies, shows and episodes cannot.
+    document.getElementById('popover-opt-playlist').style.display = video.media_type === 'youtube' ? '' : 'none';
 
     this.popoverMenu.classList.add('active');
 
     // Position near the anchor button while keeping inside viewport
     const rect = anchorBtn.getBoundingClientRect();
     const menuWidth = 200;
-    const menuHeight = 48;
+    const menuHeight = this.popoverMenu.offsetHeight;
 
     let left = rect.right - menuWidth;
     let top = rect.bottom + 4;

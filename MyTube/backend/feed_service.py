@@ -94,8 +94,13 @@ class FeedService:
             )
 
     @staticmethod
-    def get_continue_watching(user_id: str, limit: int = 10) -> Dict[str, Any]:
-        """Most recently played YouTube videos the user has started but not finished."""
+    def get_continue_watching(user_id: str, limit: int = 10, mode: str = "in_progress") -> Dict[str, Any]:
+        """Most recently played YouTube videos: started but unfinished (in_progress), or every played one (recent)."""
+        condition = (
+            "p.watched = 0 AND p.playback_position > 0"
+            if mode == "in_progress"
+            else "(p.watched = 1 OR p.playback_position > 0)"
+        )
         with get_db() as conn:
             cursor = conn.cursor()
             cursor.execute(f"""
@@ -103,7 +108,7 @@ class FeedService:
                 FROM user_progress p
                 JOIN yt_videos v ON v.video_id = p.media_id
                 LEFT JOIN yt_channels c ON v.channel_id = c.channel_id
-                WHERE p.user_id = ? AND p.media_type = 'youtube' AND p.watched = 0 AND p.playback_position > 0
+                WHERE p.user_id = ? AND p.media_type = 'youtube' AND {condition}
                 ORDER BY p.updated_at DESC
                 LIMIT ?
             """, (user_id, limit))

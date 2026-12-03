@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException
 
 from backend.database import get_db, now_iso
+from backend.youtube import live
 from youtube_metadata_extractor import __main__ as extractor
 
 KINDS = ("channel", "playlist")
@@ -76,6 +77,48 @@ def subscribe(
             "INSERT OR IGNORE INTO user_yt_subscriptions (user_id, kind, source_id, created_at) VALUES (?, ?, ?, ?)",
             (user_id, kind, source_id, now),
         )
+        conn.commit()
+
+
+def sync_playlist(user_id: str, source_id: str) -> int:
+    validate_source("playlist", source_id)
+    with get_db() as conn:
+        subscribed = conn.execute(
+            "SELECT 1 FROM user_yt_subscriptions WHERE user_id = ? AND kind = 'playlist' AND source_id = ?",
+            (user_id, source_id),
+        ).fetchone()
+    if not subscribed:
+        raise HTTPException(status_code=404, detail="Playlist is not in Music")
+    with get_db() as conn:
+        count = extractor._sync_playlist(conn, source_id, extractor.DEFAULT_PLAYLIST_ITEMS, extractor._DetailBudget(0), now_iso())
+        conn.commit()
+    return count
+
+
+def ensure_video_stored(video_id: str) -> None:
+    """Store one YouTube video's metadata so it can join a playlist. Videos already stored are left alone."""
+    live.check_ids(video_id)
+    with get_db() as conn:
+        if conn.execute("SELECT 1 FROM yt_videos WHERE video_id = ?", (video_id,)).fetchone():
+            return
+    info = live._extract(f"https://www.youtube.com/watch?v={video_id}", noplaylist=True, **extractor.PREFERRED_LANG_OPTS)
+    if not info.get("id") or not info.get("title"):
+        raise HTTPException(status_code=404, detail="Video not found")
+    now = now_iso()
+    with get_db() as conn:
+        extractor._write_entry(conn, (
+            video_id,
+            info.get("channel_id"),
+            info.get("channel") or info.get("uploader"),
+            info["title"],
+            info.get("description") or "",
+            extractor._upload_date(info.get("upload_date")),
+            info.get("duration") or 0,
+            info.get("thumbnail"),
+            info.get("view_count"),
+            now,
+            now,
+        ))
         conn.commit()
 
 

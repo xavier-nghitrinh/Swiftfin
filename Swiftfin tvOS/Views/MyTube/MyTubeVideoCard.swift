@@ -74,6 +74,15 @@ struct MyTubeVideoCard: View {
     @State
     private var isLoading = false
 
+    @State
+    private var showPlaylistPicker = false
+
+    @State
+    private var musicPlaylists: [MyTubeMusicPlaylist] = []
+
+    @State
+    private var playlistError: String?
+
     var onStatusChanged: (() -> Void)?
 
     init(video: MyTubeVideo, onStatusChanged: (() -> Void)? = nil) {
@@ -141,6 +150,51 @@ struct MyTubeVideoCard: View {
         }
     }
 
+    private func openPlaylistPicker() {
+        Task { @MainActor in
+            do {
+                musicPlaylists = try await MyTubeClient.shared.getMusicPlaylists()
+                playlistError = nil
+            } catch {
+                musicPlaylists = []
+                playlistError = "Could not load playlists."
+            }
+            showPlaylistPicker = true
+        }
+    }
+
+    private func addToPlaylist(_ playlist: MyTubeMusicPlaylist) {
+        Task { @MainActor in
+            do {
+                try await MyTubeClient.shared.addTrackToMusicPlaylist(playlistId: playlist.id, trackId: video.videoId)
+                showPlaylistPicker = false
+            } catch {
+                playlistError = "Could not add to \(playlist.name)."
+            }
+        }
+    }
+
+    private var playlistPicker: some View {
+        NavigationStack {
+            List {
+                if let playlistError {
+                    Text(playlistError)
+                }
+
+                if musicPlaylists.isEmpty {
+                    Text("No playlists yet. Create one in the MyTube web app; tvOS can only add to existing playlists.")
+                } else {
+                    ForEach(musicPlaylists) { playlist in
+                        Button(playlist.name) {
+                            addToPlaylist(playlist)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Add to Playlist")
+        }
+    }
+
     var body: some View {
         MyTubeTileButton(action: play) { isFocused in
             VStack(alignment: .leading, spacing: 8) {
@@ -185,6 +239,17 @@ struct MyTubeVideoCard: View {
                     systemImage: video.watched ? "eye.slash" : "checkmark.circle"
                 )
             }
+
+            if video.mediaType == "youtube" {
+                Button {
+                    openPlaylistPicker()
+                } label: {
+                    Label("Add to Playlist", systemImage: "text.badge.plus")
+                }
+            }
+        }
+        .sheet(isPresented: $showPlaylistPicker) {
+            playlistPicker
         }
     }
 }

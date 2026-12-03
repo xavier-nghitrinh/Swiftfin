@@ -48,6 +48,12 @@ struct MyTubeYouTubeView: View {
     private var continueWatching: [MyTubeVideo] = []
 
     @State
+    private var continueMode: MyTubeContinueMode = .inProgress
+
+    @State
+    private var hasLoadedContinueWatching = false
+
+    @State
     private var feedVideos: [MyTubeVideo] = []
 
     @State
@@ -105,6 +111,15 @@ struct MyTubeYouTubeView: View {
 
     // MARK: - Feed
 
+    private func loadContinueWatching() async {
+        let mode = continueMode
+        let items = (try? await MyTubeClient.shared.getContinueWatching(mode: mode))?.items ?? []
+        // Ignore responses for a tab the user has already left.
+        guard mode == continueMode else { return }
+        continueWatching = items
+        hasLoadedContinueWatching = true
+    }
+
     private func loadFeed(reset: Bool = false) async {
         guard !isLoadingFeed else { return }
         if !reset, !feedHasMore { return }
@@ -115,7 +130,7 @@ struct MyTubeYouTubeView: View {
 
         if reset {
             feedOffset = 0
-            continueWatching = (try? await MyTubeClient.shared.getContinueWatching())?.items ?? []
+            await loadContinueWatching()
         }
 
         do {
@@ -320,13 +335,30 @@ struct MyTubeYouTubeView: View {
 
     private var continueWatchingRow: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Continue Watching")
-                .font(.title3)
-                .fontWeight(.bold)
-                .padding(.horizontal, 50)
+            HStack(spacing: 32) {
+                ForEach(MyTubeContinueMode.allCases) { mode in
+                    Button {
+                        guard mode != continueMode else { return }
+                        continueMode = mode
+                        Task { await loadContinueWatching() }
+                    } label: {
+                        Text(mode.title)
+                            .font(.title3)
+                            .fontWeight(.bold)
+                            .foregroundStyle(mode == continueMode ? .primary : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 50)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: MyTubeTileMetrics.horizontalSpacing) {
+                    if continueWatching.isEmpty {
+                        Text(continueMode == .recent ? "No recently watched videos yet." : "Nothing in progress.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                     ForEach(continueWatching) { video in
                         MyTubeVideoCard(video: video)
                             .frame(width: MyTubeTileMetrics.width)
@@ -355,7 +387,8 @@ struct MyTubeYouTubeView: View {
             )
         }
 
-        if !continueWatching.isEmpty {
+        // Shown once loaded, so both tabs stay reachable even when one list is empty.
+        if hasLoadedContinueWatching {
             continueWatchingRow
         }
 

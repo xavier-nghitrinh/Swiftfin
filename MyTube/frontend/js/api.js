@@ -83,8 +83,8 @@ const api = {
     return await res.json();
   },
 
-  async getContinueWatching(limit = 10) {
-    const params = new URLSearchParams({ limit: limit.toString() });
+  async getContinueWatching(limit = 10, mode = 'in_progress') {
+    const params = new URLSearchParams({ limit: limit.toString(), mode });
     const res = await this.request(`${API_BASE}/home/continue-watching?${params}`);
     if (!res.ok) throw new Error(`Failed to fetch continue watching: ${res.statusText}`);
     return await res.json();
@@ -248,6 +248,15 @@ const api = {
       method: 'DELETE'
     });
     if (!res.ok) throw new Error(`Failed to unsubscribe: ${res.statusText}`);
+  },
+
+  async syncYtPlaylist(sourceId) {
+    const res = await this.request(`${API_BASE}/yt/subscriptions/playlist/${encodeURIComponent(sourceId)}/sync`, {
+      method: 'POST'
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof body.detail === 'string' ? body.detail : `Failed to sync: ${res.statusText}`);
+    return body;
   },
 
   async getMoviesHome(filterType = 'all') {

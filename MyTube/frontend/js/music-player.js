@@ -204,6 +204,7 @@ const MusicPlayer = {
     if (!track) return;
     this.pickerTrack = track;
     const token = ++this.pickerToken;
+    document.getElementById('music-picker-title').textContent = 'Track options';
     const list = document.getElementById('music-picker-list');
     list.replaceChildren(
       this.pickerItem(track.favorite ? 'Remove from favorites' : 'Add to favorites', () => {
@@ -219,6 +220,17 @@ const MusicPlayer = {
         this.closePicker();
       })
     );
+    document.getElementById('music-picker').style.display = 'flex';
+    this.loadPickerPlaylists(token);
+  },
+
+  // Opens the playlist-only picker for any YouTube video; the backend stores the video when it is added.
+  openPlaylistPicker(track) {
+    if (!track) return;
+    this.pickerTrack = track;
+    const token = ++this.pickerToken;
+    document.getElementById('music-picker-title').textContent = 'Add to playlist';
+    document.getElementById('music-picker-list').replaceChildren();
     document.getElementById('music-picker').style.display = 'flex';
     this.loadPickerPlaylists(token);
   },
