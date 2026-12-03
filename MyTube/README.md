@@ -82,7 +82,6 @@ Use `sudo systemctl status mytube` to check the service and `sudo journalctl -u 
 The production MyTube instance is on `192.168.1.108:11226`:
 
 - SSH account: `xavie`
-- SSH identity on the Windows development machine: `%USERPROFILE%\.ssh\kpserver-mytube`
 - Application directory: `/home/devmon/MyTube`
 - systemd service: `mytube.service` (runs as `devmon`, listens on port `8000`)
 - Local verification URL: `http://192.168.1.108:8000`
@@ -92,7 +91,7 @@ Never put SSH passwords, private keys, Jellyfin API keys, or other credentials i
 For a future code change, the developer/assistant should:
 
 1. Make and review the change locally, run the focused tests and syntax/build checks, and identify the exact runtime files that need deployment.
-2. With the SSH key, verify the host and service, then stage only those changed files under `/home/xavie/mytube-audio-only-deploy`, preserving their paths relative to `MyTube` (for example, `backend/main.py` and `frontend/js/player.js`). Do not copy secrets, databases, virtual environments, caches, or the whole repository.
+2. Log in as `xavie`, verify the host and service, then stage only those changed files under `/home/xavie/mytube-audio-only-deploy`, preserving their paths relative to `MyTube` (for example, `backend/main.py` and `frontend/js/player.js`). Do not copy secrets, databases, virtual environments, caches, or the whole repository.
 3. If `xavie` cannot install the staged files, ask the server owner to authorize a **temporary, narrowly scoped** root helper. The helper should install only the listed staged files into `/home/devmon/MyTube`, assign ownership to `devmon:devmon`, use normal non-executable file permissions, and restart `mytube.service`. Permit only that helper in a temporary `/etc/sudoers.d/` rule; validate the rule with `visudo` before using it. Never grant passwordless general-purpose shell, `cp`, `install`, or `systemctl` access.
 4. Run the authorized helper, check `systemctl is-active mytube`, and verify the site/API plus the feature that changed. Check logs if the service fails to restart. Report whether deployment and verification succeeded.
 5. Remove the staged copies and the temporary sudoers rule and helper, then verify the service is still active and the temporary access is gone. If elevated cleanup requires the owner, give them the exact cleanup commands instead of leaving temporary access in place.
