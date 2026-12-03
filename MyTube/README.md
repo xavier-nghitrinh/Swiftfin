@@ -99,6 +99,13 @@ For a future code change, the developer/assistant should:
 
 The helper is deliberately created for each deployment from the actual changed-file list; do not treat a helper left by an earlier deployment as trusted or reusable without inspecting it.
 
+Standing workflow for the assistant:
+
+- When asked to deploy, do not ask again for the server's own deployment details. Use the SSH and sudo credentials the user supplies for that deployment session, pass them through environment variables or stdin, and never write them to files, the README, or source control.
+- If AppArmor or another policy blocks writes to `/etc/sudoers.d/`, do not work around it. Run the pinned helper directly through `sudo` with the owner-approved password, then remove the helper and staged copies.
+- After deployment, verify the 11 pinned hashes, `systemctl is-active mytube`, and the changed feature. Keep the pre-deploy backup under `/home/xavie/mytube-predeploy-backup/` for rollback.
+- Frontend changes need `?v=` bumped in `index.html` and `CACHE_NAME` bumped in `sw.js`, so browsers pick up the new files.
+
 ### 1. Launch MyTube Server
 Double-click `start_mytube.bat` or run:
 ```powershell
