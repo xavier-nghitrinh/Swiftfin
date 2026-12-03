@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mytube-v51';
+const CACHE_NAME = 'mytube-v52';
 const STATIC_ASSETS = [
   '/',
   '/index.html',

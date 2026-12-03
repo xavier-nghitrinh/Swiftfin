@@ -1891,8 +1891,8 @@ const App = {
     this.videoGrid.style.display = 'grid';
     this.videoGrid.classList.toggle('yt-entity-grid', entityGrid);
     this.ytContinueShelf.style.display = 'none';
-    this.ytFilterPanel.style.display = 'none';
     if (!append) {
+      this.ytFilterPanel.style.display = 'none';
       this.videoGrid.innerHTML = '';
       this.showEmpty(false);
     }
