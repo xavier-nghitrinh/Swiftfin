@@ -126,6 +126,14 @@ const App = {
       }
     });
 
+    // Shared links arrive as ?url= or ?text= (Android share target, iOS Shortcut); they play after sign-in
+    const params = new URLSearchParams(window.location.search);
+    const sharedVideoId = this.parseYoutubeVideoId(params.get('url')) || this.parseYoutubeVideoId(params.get('text'));
+    if (sharedVideoId) {
+      this.pendingSharedVideoId = sharedVideoId;
+      history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
+    }
+
     if (api.getUserId()) {
       this.enterApp();
     } else {
@@ -153,6 +161,11 @@ const App = {
       e.preventDefault();
       const q = this.searchInput.value.trim();
       if (q) {
+        const videoId = ['youtube', 'music'].includes(this.searchScope) ? this.parseYoutubeVideoId(q) : null;
+        if (videoId) {
+          this.playYoutubeUrl(videoId);
+          return;
+        }
         document.getElementById('search-form').classList.remove('mobile-open');
         const scopeParam = this.searchScope === 'youtube' ? '' : `scope=${this.searchScope}&`;
         window.location.hash = `#search?${scopeParam}q=${encodeURIComponent(q)}`;
@@ -285,6 +298,12 @@ const App = {
         this.showToast('Marked as watched');
       }
       this.updateStats();
+    });
+
+    document.getElementById('watch-add-playlist-btn').addEventListener('click', () => {
+      const data = this.currentWatchData;
+      if (!data || data.media_type !== 'youtube') return;
+      MusicPlayer.openPlaylistPicker({ track_id: data.video_id, title: data.title });
     });
 
     // Up Next filter chips in Watch View
@@ -561,9 +580,55 @@ const App = {
     return 'youtube';
   },
 
+  // Pulls a YouTube video ID from a pasted URL or shared text such as "Title https://youtu.be/ID?si=...".
+  parseYoutubeVideoId(text) {
+    const match = (text || '').match(/(?:https?:\/\/)?(?:\S+\.)?(?:youtube\.com|youtu\.be)\/\S+/i);
+    if (!match) return null;
+    let url;
+    try {
+      url = new URL(/^https?:\/\//i.test(match[0]) ? match[0] : `https://${match[0]}`);
+    } catch {
+      return null;
+    }
+    const host = url.hostname.toLowerCase();
+    let id = null;
+    if (host === 'youtu.be') {
+      id = url.pathname.slice(1);
+    } else if (['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(host)) {
+      const shortPath = url.pathname.match(/^\/(?:shorts|live|embed)\/([^/]+)/);
+      id = url.pathname === '/watch' ? url.searchParams.get('v') : (shortPath ? shortPath[1] : null);
+    }
+    return id && /^[\w-]{11}$/.test(id) ? id : null;
+  },
+
+  // Stores a YouTube video that was pasted or shared, then opens its watch page.
+  async playYoutubeUrl(videoId) {
+    document.getElementById('search-form').classList.remove('mobile-open');
+    this.showToast('Loading video...');
+    try {
+      await api.importYtVideo(videoId);
+    } catch (err) {
+      this.showToast(err.message || 'Could not load this video');
+      return;
+    }
+    const target = `#watch/${encodeURIComponent(videoId)}`;
+    if (window.location.hash === target) {
+      this.handleRoute(true);
+    } else {
+      window.location.hash = target;
+    }
+  },
+
   handleRoute(forceReload = false) {
     if (!api.getUserId()) {
       if (!document.body.classList.contains('user-select-active')) this.showUserSelection();
+      return;
+    }
+
+    if (this.pendingSharedVideoId) {
+      const videoId = this.pendingSharedVideoId;
+      this.pendingSharedVideoId = null;
+      this.playYoutubeUrl(videoId);
       return;
     }
 
@@ -1285,6 +1350,7 @@ const App = {
 
   renderWatchHeader(data) {
     this.currentWatchData = data;
+    document.getElementById('watch-add-playlist-btn').style.display = data.media_type === 'youtube' ? '' : 'none';
 
     // Cinema mode for Movies and Shows: only player, no watch next, no recommendations
     if (data.media_type === 'movie' || data.media_type === 'episode') {

@@ -466,7 +466,15 @@ def stop_active_encodings():
 
 app.include_router(build_router(get_current_user))
 
+class RevalidatingStaticFiles(StaticFiles):
+    """Clients such as the Android WebView otherwise reuse a heuristically fresh index.html after a deploy."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
 # Serve Frontend PWA Static Files if frontend directory exists
 frontend_dir = BASE_DIR / "frontend"
 frontend_dir.mkdir(parents=True, exist_ok=True)
-app.mount("/", StaticFiles(directory=str(frontend_dir), html=True), name="frontend")
+app.mount("/", RevalidatingStaticFiles(directory=str(frontend_dir), html=True), name="frontend")

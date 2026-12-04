@@ -674,6 +674,18 @@ def test_adding_stored_video_to_playlist_does_not_refetch_it(temp_db, monkeypatc
     playlist_id = client.post("/api/music/playlists", json={"name": "Mix"}, headers=headers).json()["playlist_id"]
     assert client.post(f"/api/music/playlists/{playlist_id}/tracks", json={"track_id": "s1t2o3r4e5d"}, headers=headers).status_code == 201
 
+def test_importing_shared_youtube_url_makes_it_available_to_watch_page(temp_db, monkeypatch):
+    from backend.youtube import live
+    monkeypatch.setattr(live, "_extract", lambda url, **kwargs: {"id": "p1l2a3y4e5d", "title": "Shared", "channel": "Creator", "channel_id": "UCshared", "duration": 60})
+    headers = _create_user("Ann")
+    assert client.get("/api/videos/p1l2a3y4e5d/details", headers=headers).status_code == 404
+
+    assert client.post("/api/yt/video/p1l2a3y4e5d/import", headers=headers).status_code == 200
+    assert client.get("/api/videos/p1l2a3y4e5d/details", headers=headers).json()["title"] == "Shared"
+
+def test_frontend_is_served_with_revalidation(temp_db):
+    assert client.get("/").headers["cache-control"] == "no-cache"
+
 def test_collections_with_same_title_are_distinguished_by_id(temp_db, monkeypatch):
     from backend.youtube import subscriptions
     monkeypatch.setattr(subscriptions.extractor, "_sync_playlist", lambda *args: 1)

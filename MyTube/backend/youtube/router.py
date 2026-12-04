@@ -90,6 +90,12 @@ def build_router(current_user: Callable[..., Dict[str, Any]]) -> APIRouter:
         live.check_ids(video_id)
         return live.video(video_id)
 
+    @router.post("/video/{video_id}/import")
+    def import_video(video_id: str, user: Dict[str, Any] = Depends(current_user)):
+        """Store a YouTube video played from a pasted or shared URL so the watch page and playlists can use it."""
+        subscriptions.ensure_video_stored(video_id)
+        return {"video_id": video_id}
+
     @router.get("/video/{video_id}/subtitle")
     def subtitle(
         video_id: str,

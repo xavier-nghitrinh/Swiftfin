@@ -259,6 +259,15 @@ const api = {
     return body;
   },
 
+  async importYtVideo(videoId) {
+    const res = await this.request(`${API_BASE}/yt/video/${encodeURIComponent(videoId)}/import`, {
+      method: 'POST'
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof body.detail === 'string' ? body.detail : `Failed to load video: ${res.statusText}`);
+    return body;
+  },
+
   async getMoviesHome(filterType = 'all') {
     const params = new URLSearchParams({ filter_type: filterType });
     const res = await this.request(`${API_BASE}/movies/home?${params}`);

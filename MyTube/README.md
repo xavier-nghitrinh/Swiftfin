@@ -24,7 +24,9 @@ For Jellyfin credentials, user/library IDs, and migration steps, see [JELLYFIN_S
    - Filter chips: `Unwatched` vs `All Videos`.
    - **Continue Watching:** the 10 most recently watched YouTube videos that are started but not yet marked watched (`/api/home/continue-watching`). A tab switch shows **Recently Watched** instead (`?mode=recent`): every played YouTube video, finished or not. Both tabs stay available, and show an empty message when they have nothing.
    - **Add to playlist:** the tile menu of any YouTube video has "Add to playlist", which lists your Music playlists. Adding a video stores its metadata first, so any YouTube video can join a playlist, not only videos from your subscriptions.
-      - The Apple TV app has the same Continue Watching / Recently Watched tabs and "Add to Playlist" action. It can only add to existing playlists, since creating one is done on the web.   - **Channel filter:** set on a channel page, per user and per channel, and applied to that channel's videos on the Home feed. Options: video name contains keywords (case-insensitive, `|` means OR), min and max length in minutes, and min view count. Stored via `GET`/`PUT /api/yt/channels/{channel_id}/filter`.
+      - The Apple TV app has the same Continue Watching / Recently Watched tabs and "Add to Playlist" action. It can only add to existing playlists, since creating one is done on the web.
+   - **Play a YouTube URL:** paste a YouTube link into the search bar on the YouTube or Music tab to play it directly. The video is stored first, then opens on the watch page, which has an "Add to playlist" button. Share from another app (Android or an installed PWA) opens the same flow, and `?url=` or `?text=` on the server address does too.
+   - **Channel filter:** set on a channel page, per user and per channel, and applied to that channel's videos on the Home feed. Options: video name contains keywords (case-insensitive, `|` means OR), min and max length in minutes, and min view count. Stored via `GET`/`PUT /api/yt/channels/{channel_id}/filter`.
 
 2. **YouTube Search, Channels and Playlists:**
    - Search YouTube for videos, channels and playlists from the YouTube tab.
@@ -129,7 +131,14 @@ cd MyTube\android
 ```
 Install `app\build\outputs\apk\debug\app-debug.apk` on the phone (allow "Install unknown apps"). On first launch, enter the server address, e.g. `http://192.168.1.108:8000`. Long-press the app icon → **Change server** to edit it later.
 
-Rebuild the APK only when the native wrapper changes. The web player talks to it through `window.MyTubeAndroid` (see `notifyNativePlayback` / `nativeCommand` in `frontend/js/player.js`).
+Rebuild the APK only when the native wrapper changes. The web UI is served with `Cache-Control: no-cache`, so the WebView revalidates `index.html` on each launch and picks up a deploy without a rebuild. The web player talks to the wrapper through `window.MyTubeAndroid` (see `notifyNativePlayback` / `nativeCommand` in `frontend/js/player.js`).
+
+The APK also accepts shared text (Share → MyTube in the YouTube app). `MainActivity` opens `<server>/?text=<shared text>` and the web app plays the first YouTube link in it. Sharing needs an APK built with this change.
+
+Sharing to other devices:
+- **Android, installed PWA (Chrome):** `manifest.json` declares a `share_target`, so after "Install app" MyTube appears in the share sheet. This is untested on the device.
+- **iPhone / iPad home-screen app:** iOS has no Web Share Target, so use an iOS Shortcut: *Receive Share Sheet input* → *URL Encode* the text → *Open URLs* `https://<server>/?text=<encoded text>`.
+- **Browsers:** for a direct link, open `<server>/?url=<YouTube URL>`.
 
 ### 3. Library Scan (Movies and Shows)
 `POST /api/admin/scan` syncs the Movies and Shows libraries from Jellyfin into MyTube SQLite, and removes Movie and Show rows that are no longer in Jellyfin. YouTube data is not synced here; it comes from the `yt_*` tables, refreshed by the metadata extractor (section 4).

@@ -62,8 +62,10 @@ class MainActivity : Activity() {
         requestNotificationPermission()
 
         val server = serverUrl()
+        val shareUrl = server?.let { shareLaunchUrl(it, intent) }
         when {
             server == null || intent?.action == ACTION_CHANGE_SERVER -> promptForServer()
+            savedInstanceState == null && shareUrl != null -> webView.loadUrl(shareUrl)
             savedInstanceState != null && webView.restoreState(savedInstanceState) != null -> Unit
             else -> webView.loadUrl(server)
         }
@@ -73,6 +75,7 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.action == ACTION_CHANGE_SERVER) promptForServer()
+        serverUrl()?.let { server -> shareLaunchUrl(server, intent)?.let(webView::loadUrl) }
     }
 
     // onPause/onStop deliberately never call webView.onPause()/pauseTimers(): that is what stops
@@ -219,6 +222,13 @@ class MainActivity : Activity() {
     }
 
     private fun serverUrl(): String? = prefs.getString(KEY_SERVER, null)
+
+    // Text shared from another app (for example a YouTube link) opens the web app, which extracts the video from it.
+    private fun shareLaunchUrl(server: String, intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_SEND || intent.type != "text/plain") return null
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return null
+        return "$server/?text=${Uri.encode(text)}"
+    }
 
     private fun promptForServer() {
         activeDialog?.dismiss()
