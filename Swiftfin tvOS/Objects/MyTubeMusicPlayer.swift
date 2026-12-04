@@ -49,6 +49,24 @@ final class MyTubeMusicPlayer: ObservableObject {
     @Published
     var isNowPlayingVisible = false
 
+    /// True while the similar songs for the current track are loading.
+    @Published
+    private(set) var isRadioLoading = false
+
+    /// True while the similar songs replace the upcoming queue.
+    @Published
+    private(set) var isRadioOn = false
+
+    /// Set when the similar songs cannot load or the song has none.
+    @Published
+    private(set) var radioError: String?
+
+    /// The upcoming queue saved when radio turned on, restored when it turns off.
+    private var upcomingBeforeRadio: [MyTubeMusicTrack] = []
+
+    /// Bumped whenever the queue or radio state resets, so a late radio response is ignored.
+    private var radioGeneration = 0
+
     private let player = AVPlayer()
     private var isUsingFallback = false
     private var endObserver: NSObjectProtocol?
@@ -58,6 +76,13 @@ final class MyTubeMusicPlayer: ObservableObject {
     var currentTrack: MyTubeMusicTrack? {
         guard let currentIndex, queue.indices.contains(currentIndex) else { return nil }
         return queue[currentIndex]
+    }
+
+    /// After a failed track, the play button retries that track. A radio track shows an hourglass while it imports.
+    var playPauseSymbol: String {
+        if errorMessage != nil { return "arrow.clockwise" }
+        if currentTrack?.needsImport == true { return "hourglass" }
+        return isPlaying ? "pause.fill" : "play.fill"
     }
 
     private init() {
@@ -79,6 +104,7 @@ final class MyTubeMusicPlayer: ObservableObject {
 
     func play(at index: Int, in tracks: [MyTubeMusicTrack]) {
         guard tracks.indices.contains(index) else { return }
+        resetRadio()
         queue = tracks
         start(at: index)
         isNowPlayingVisible = true
@@ -87,23 +113,62 @@ final class MyTubeMusicPlayer: ObservableObject {
     /// Plays a whole list from the top, or in random order, then carries on to the next track.
     func play(_ tracks: [MyTubeMusicTrack], shuffled: Bool) {
         guard !tracks.isEmpty else { return }
+        resetRadio()
         queue = shuffled ? tracks.shuffled() : tracks
         start(at: 0)
         isNowPlayingVisible = true
     }
 
     func togglePlayback() {
-        guard currentTrack != nil else { return }
+        guard let track = currentTrack else { return }
         if errorMessage != nil, let currentIndex {
             start(at: currentIndex)
             return
         }
+        // A radio track has no audio until its import finishes.
+        guard !track.needsImport else { return }
         if isPlaying {
             player.pause()
         } else {
             player.play()
         }
         isPlaying.toggle()
+    }
+
+    /// Replaces the songs after the current one with YouTube's similar songs. Turning it off restores the queue it replaced.
+    func toggleRadio() {
+        guard let currentIndex, let seed = currentTrack, !isRadioLoading else { return }
+
+        if isRadioOn {
+            queue = Array(queue.prefix(currentIndex + 1)) + upcomingBeforeRadio
+            resetRadio()
+            return
+        }
+
+        radioError = nil
+        isRadioLoading = true
+        let generation = radioGeneration
+        Task { [weak self] in
+            let cards = try? await MyTubeClient.shared.getMusicRadio(videoId: seed.id)
+
+            guard let self, generation == self.radioGeneration else { return }
+            self.isRadioLoading = false
+
+            // The song changed while the list loaded, so the list no longer fits.
+            guard self.currentIndex == currentIndex, self.currentTrack?.id == seed.id else { return }
+            guard let cards else {
+                self.radioError = "Couldn't load radio"
+                return
+            }
+            guard !cards.isEmpty else {
+                self.radioError = "No similar songs found"
+                return
+            }
+
+            self.upcomingBeforeRadio = Array(self.queue.dropFirst(currentIndex + 1))
+            self.queue = Array(self.queue.prefix(currentIndex + 1)) + cards.map(MyTubeMusicTrack.init(radioCard:))
+            self.isRadioOn = true
+        }
     }
 
     func pause() {
@@ -133,11 +198,20 @@ final class MyTubeMusicPlayer: ObservableObject {
         player.replaceCurrentItem(with: nil)
         isPlaying = false
         errorMessage = nil
+        resetRadio()
         currentIndex = nil
         queue = []
         isNowPlayingVisible = false
         clock.time = 0
         clock.duration = 0
+    }
+
+    private func resetRadio() {
+        radioGeneration += 1
+        isRadioLoading = false
+        isRadioOn = false
+        radioError = nil
+        upcomingBeforeRadio = []
     }
 
     private func start(at index: Int, useFallback: Bool = false) {
@@ -147,6 +221,12 @@ final class MyTubeMusicPlayer: ObservableObject {
         isUsingFallback = useFallback
         clock.time = 0
         clock.duration = track.duration
+
+        if track.needsImport {
+            importThenStart(at: index)
+            return
+        }
+
         let path = useFallback ? Self.fallbackStreamPath(for: track.streamUrl) : track.streamUrl
         guard let url = MyTubeClient.shared.resolve(path) else {
             fail("Couldn't build a stream URL for \(track.title)", item: nil)
@@ -199,6 +279,31 @@ final class MyTubeMusicPlayer: ObservableObject {
         return master + (master.contains("?") ? "&" : "?") + "height=144"
     }
 
+    /// Saves a radio track to the library, then plays it. A failed import shows an error that the play button can retry.
+    private func importThenStart(at index: Int) {
+        let track = queue[index]
+        removeItemObservers()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        isPlaying = false
+
+        Task { [weak self] in
+            do {
+                try await MyTubeClient.shared.importYouTubeVideo(videoId: track.id)
+            } catch {
+                guard let self, self.currentIndex == index else { return }
+                self.showFailure("Couldn't load \(track.title)")
+                return
+            }
+
+            // The listener may have skipped past this track, or a retry may have finished first.
+            guard let self, self.currentIndex == index, self.queue.indices.contains(index),
+                  self.queue[index].id == track.id, self.queue[index].needsImport else { return }
+            self.queue[index].needsImport = false
+            self.start(at: index)
+        }
+    }
+
     private func fail(_ message: String, item: AVPlayerItem?) {
         // Ignore late failures from an item that has already been replaced.
         if let item, item !== player.currentItem { return }
@@ -211,6 +316,10 @@ final class MyTubeMusicPlayer: ObservableObject {
             return
         }
 
+        showFailure(message)
+    }
+
+    private func showFailure(_ message: String) {
         player.pause()
         isPlaying = false
         errorMessage = message

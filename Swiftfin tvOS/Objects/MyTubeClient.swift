@@ -296,6 +296,22 @@ final class MyTubeClient {
         return result
     }
 
+    /// Songs similar to a YouTube video, in YouTube's order. The seed video is not included.
+    func getMusicRadio(videoId: String) async throws -> [MyTubeYouTubeCard] {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("yt").appendingPathComponent("radio").appendingPathComponent(videoId)
+        let response: MyTubeMusicRadioResponse = try await fetch(url)
+        return response.videos
+    }
+
+    /// Saves a YouTube video to the library so that lyrics and play history can refer to it.
+    func importYouTubeVideo(videoId: String) async throws {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("yt").appendingPathComponent("video").appendingPathComponent(videoId).appendingPathComponent("import")
+        let request = try scopedRequest(url, method: "POST")
+        _ = try await execute(request)
+    }
+
     func recordMusicPlay(trackId: String) async throws {
         let base = try baseURL()
         let url = base.appendingPathComponent("music").appendingPathComponent("tracks").appendingPathComponent(trackId).appendingPathComponent("played")

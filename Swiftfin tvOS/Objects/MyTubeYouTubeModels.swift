@@ -344,6 +344,9 @@ struct MyTubeMusicTrack: Identifiable, Hashable, Decodable, Sendable {
     /// Set only for tracks read from a playlist; needed to remove that entry.
     let playlistItemId: Int?
 
+    /// Radio songs are YouTube videos that must be saved to the library before they play.
+    var needsImport = false
+
     enum CodingKeys: String, CodingKey {
         case id = "track_id"
         case title
@@ -371,6 +374,26 @@ struct MyTubeMusicTrack: Identifiable, Hashable, Decodable, Sendable {
 struct MyTubeMusicTracksResponse: Decodable, Sendable {
 
     let tracks: [MyTubeMusicTrack]
+}
+
+struct MyTubeMusicRadioResponse: Decodable, Sendable {
+
+    let videos: [MyTubeYouTubeCard]
+}
+
+extension MyTubeMusicTrack {
+
+    init(radioCard card: MyTubeYouTubeCard) {
+        id = card.id
+        title = card.title
+        artist = card.channelName
+        imageUrl = card.thumbnailUrl
+        duration = card.duration
+        favorite = false
+        streamUrl = "/api/yt/hls/\(card.id)/audio.m3u8"
+        playlistItemId = nil
+        needsImport = true
+    }
 }
 
 /// Only the part of `music/home` the tvOS app uses.

@@ -52,6 +52,7 @@ For Jellyfin credentials, user/library IDs, and migration steps, see [JELLYFIN_S
    - **Fullscreen Support:** Desktop Fullscreen API + iOS Safari WebKit fullscreen.
    - **Background Playback on Lock Screen:** Utilizes `MediaSession API` so audio/video continues playing until the end of the file when phone screen is locked.
    - **Automatic Progress Sync:** Position reported every 3 seconds to keep resume points.
+   - **Up Next:** The Up Next list has a Related option that shows YouTube's related videos, newest first, so videos outside your subscriptions and current channel can appear. The Feed option keeps the subscribed-channel list.
 
 5. **Users & Subscriptions:**
    - Each user has their own watch progress and resume positions for YouTube videos, movies and episodes.
@@ -63,6 +64,7 @@ For Jellyfin credentials, user/library IDs, and migration steps, see [JELLYFIN_S
    - **Regenerate** (bottom right of the lyrics, for AI and API lyrics) runs the pipeline again and replaces the saved lyrics only if it succeeds. Otherwise the previous lyrics stay.
    - Lyrics language is detected by `GEMINI_MODEL` during generation, and for LRCLIB lyrics when they are saved. Non-Vietnamese lyrics get a segment-by-segment Vietnamese translation, and Mandarin Chinese gets Pinyin plus Vietnamese on each line. The song title is translated along with the lyrics and replaces the original title while the translation is shown. The translation prompt picks Vietnamese pronouns from the song's context, using "tôi"/"bạn" only when nothing better fits. When a translation exists, a **Show translation** button switches the panel between the original and translated text while keeping the timestamps. Translations are saved in the database and reused; translations saved before the title was added are refreshed the next time they are read. Lyrics already in Vietnamese are marked as needing no translation, so the button stays hidden.
    - The Apple TV app has the same controls. Its translation view shows the original and translation side by side under the song title, and its lyrics screen has a progress bar at the bottom.
+   - **Song Radio:** the Radio control replaces the songs after the current one with YouTube's similar songs, in YouTube's order. The current song keeps playing, and turning Radio off restores the replaced queue. Radio songs are saved to the library before they play, since lyrics and play history need the stored track.
    - Uses `GEMINI_API_KEY` like the other AI features.
 
 ---

@@ -712,12 +712,6 @@ private struct MyTubeMusicTransportButtons: View {
     @ObservedObject
     private var player = MyTubeMusicPlayer.shared
 
-    /// After a failed track, the play button retries that track.
-    private var playPauseSymbol: String {
-        if player.errorMessage != nil { return "arrow.clockwise" }
-        return player.isPlaying ? "pause.fill" : "play.fill"
-    }
-
     var body: some View {
         if player.currentTrack != nil {
             HStack(spacing: 10) {
@@ -725,7 +719,7 @@ private struct MyTubeMusicTransportButtons: View {
                     player.previous()
                 }
 
-                iconButton(playPauseSymbol) {
+                iconButton(player.playPauseSymbol) {
                     player.togglePlayback()
                 }
 
@@ -752,7 +746,7 @@ private struct MyTubeMusicTransportButtons: View {
 
 /// The full-screen now-playing screen: lyrics on top, a dancing waveform tinted from the song's thumbnail, and the progress bar below.
 /// It is presented above the whole tab view, so it has no tab bar. Menu closes it.
-/// The focusable controls are the lyrics buttons (Show translation, Regenerate, Generate), which the focus engine selects by itself.
+/// The focusable controls are the lyrics row (playback, radio, translation, regenerate), which the focus engine selects by itself.
 private struct MyTubeNowPlayingScreen: View {
 
     @ObservedObject
@@ -861,8 +855,12 @@ private struct MyTubeLyricsPane: View {
     @State
     private var regenerateError: String?
 
-    /// The lyrics buttons dim after a few seconds without interaction. Focusing one brings it back.
+    /// The lyrics and playback buttons dim after a few idle seconds. Focusing one brings it back.
     private enum LyricsControl: Hashable {
+        case previous
+        case playPause
+        case next
+        case radio
         case translation
         case regenerate
     }
@@ -888,6 +886,11 @@ private struct MyTubeLyricsPane: View {
         return translation
     }
 
+    private var readyResult: MyTubeLyricsResult? {
+        if case let .ready(result) = status { return result }
+        return nil
+    }
+
     var body: some View {
         VStack(spacing: 20) {
             titleHeader
@@ -895,8 +898,8 @@ private struct MyTubeLyricsPane: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if case let .ready(result) = status {
-                controls(for: result)
+            if player.currentTrack != nil {
+                controls(for: readyResult)
             }
         }
         .onChange(of: focusedControl) { _, _ in
@@ -907,11 +910,12 @@ private struct MyTubeLyricsPane: View {
             guard !Task.isCancelled else { return }
             controlsIdle = true
         }
-        .task(id: player.currentTrack?.id) {
+        .task(id: player.currentTrack.map { "\($0.id)-\($0.needsImport)" }) {
             status = .loading
             regenerateError = nil
             wakeControls()
-            guard let track = player.currentTrack else { return }
+            // A radio track has no saved lyrics until it has been imported.
+            guard let track = player.currentTrack, !track.needsImport else { return }
 
             do {
                 let result = try await MyTubeClient.shared.getMusicLyrics(trackId: track.id)
@@ -1029,50 +1033,100 @@ private struct MyTubeLyricsPane: View {
         }
     }
 
-    /// Translation and Regenerate sit under the lyrics. Each one appears only when it applies.
-    /// They dim after a few idle seconds, and stay at full strength while focused.
+    /// Playback, radio, translation, and regenerate as icons under the lyrics. Translation and Regenerate appear only when they apply.
+    /// The row dims after a few idle seconds, and stays at full strength while focused.
     @ViewBuilder
-    private func controls(for result: MyTubeLyricsResult) -> some View {
-        let hasTranslation = result.translation?.isAvailable == true
+    private func controls(for result: MyTubeLyricsResult?) -> some View {
+        let hasTranslation = result?.translation?.isAvailable == true
+        let canRegenerate = result?.canRegenerate == true
         let isDimmed = controlsIdle && focusedControl == nil
 
-        if hasTranslation || result.canRegenerate {
-            VStack(spacing: 14) {
-                HStack(spacing: 24) {
-                    if hasTranslation {
-                        Button {
-                            showsTranslation.toggle()
-                            wakeControls()
-                        } label: {
-                            Text(showsTranslation ? "Show original" : "Show translation")
-                        }
-                        .buttonStyle(MyTubeCompactButtonStyle())
-                        .focused($focusedControl, equals: .translation)
-                    }
+        VStack(spacing: 14) {
+            HStack(spacing: 24) {
+                iconButton("backward.fill", label: "Previous", control: .previous) {
+                    player.previous()
+                    wakeControls()
+                }
 
-                    if result.canRegenerate {
-                        Button {
-                            guard let track = player.currentTrack else { return }
-                            Task { await regenerate(track) }
-                        } label: {
-                            Text(isRegenerating ? "Regenerating lyrics" : "Regenerate lyrics with AI")
-                        }
-                        .buttonStyle(MyTubeCompactButtonStyle())
-                        .disabled(isRegenerating)
-                        .focused($focusedControl, equals: .regenerate)
+                iconButton(player.playPauseSymbol, label: "Play or pause", control: .playPause) {
+                    player.togglePlayback()
+                    wakeControls()
+                }
+
+                iconButton("forward.fill", label: "Next", control: .next) {
+                    player.next()
+                    wakeControls()
+                }
+
+                iconButton(
+                    "dot.radiowaves.left.and.right",
+                    label: "Radio of similar songs",
+                    control: .radio,
+                    isSelected: player.isRadioOn
+                ) {
+                    player.toggleRadio()
+                    wakeControls()
+                }
+                .disabled(player.isRadioLoading)
+
+                if hasTranslation {
+                    iconButton(
+                        "translate",
+                        label: showsTranslation ? "Show original" : "Show translation",
+                        control: .translation,
+                        isSelected: showsTranslation
+                    ) {
+                        showsTranslation.toggle()
+                        wakeControls()
                     }
                 }
-                .opacity(isDimmed ? 0.3 : 1)
-                .animation(.easeInOut(duration: 0.4), value: isDimmed)
 
-                if let regenerateError {
-                    Text(regenerateError)
-                        .font(.system(size: 22))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+                if canRegenerate {
+                    iconButton(
+                        "arrow.clockwise",
+                        label: isRegenerating ? "Regenerating lyrics" : "Regenerate lyrics with AI",
+                        control: .regenerate
+                    ) {
+                        guard let track = player.currentTrack else { return }
+                        Task { await regenerate(track) }
+                        wakeControls()
+                    }
+                    .disabled(isRegenerating)
                 }
             }
+            .opacity(isDimmed ? 0.3 : 1)
+            .animation(.easeInOut(duration: 0.4), value: isDimmed)
+
+            if let radioError = player.radioError {
+                Text(radioError)
+                    .font(.system(size: 22))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
+            if let regenerateError {
+                Text(regenerateError)
+                    .font(.system(size: 22))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
         }
+    }
+
+    private func iconButton(
+        _ systemName: String,
+        label: String,
+        control: LyricsControl,
+        isSelected: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 28, weight: .semibold))
+        }
+        .buttonStyle(MyTubeCompactButtonStyle(isSelected: isSelected))
+        .focused($focusedControl, equals: control)
+        .accessibilityLabel(label)
     }
 
     @ViewBuilder
