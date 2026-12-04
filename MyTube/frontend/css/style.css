@@ -471,6 +471,10 @@ label,
   line-height: 1.3;
 }
 
+.channel-link {
+  cursor: pointer;
+}
+
 .channel-link:hover {
   color: var(--text-main);
   text-decoration: underline;

@@ -842,7 +842,7 @@ def related(video_id: str) -> dict:
         hit = _related_cache.get(video_id)
         if hit and now - hit[0] < CACHE_TTL:
             return {"videos": hit[1]}
-    data, _ = _fetch_page(f"https://www.youtube.com/watch?v={video_id}")
+    data, _ = _fetch_page(f"https://www.youtube.com/watch?v={video_id}&hl=vi&gl=VN")
     secondary = _find(data, {"secondaryResults"})
     cards = _listing(secondary[0][1])[0] if secondary else []
     videos, seen = [], set()
@@ -862,7 +862,13 @@ def radio(video_id: str) -> dict:
     if not VIDEO_ID.fullmatch(video_id):
         raise HTTPException(status_code=404, detail="Video not found")
     url = f"https://music.youtube.com/watch?v={video_id}&list=RDAMVM{video_id}"
-    info = _extract(url, use_cookies=False, extract_flat=True, playlistend=RADIO_LIMIT)
+    info = _extract(
+        url,
+        use_cookies=False,
+        extract_flat=True,
+        playlistend=RADIO_LIMIT,
+        extractor_args={"youtube": {"lang": ["vi"]}},
+    )
     videos, seen = [], {video_id}
     for entry in info.get("entries") or []:
         card = _flat_card(entry)
@@ -885,6 +891,7 @@ def video(video_id: str) -> dict:
         "id": info["id"],
         "title": info.get("title"),
         "channel": info.get("channel") or info.get("uploader"),
+        "channel_id": info.get("channel_id") or info.get("uploader_id") or "",
         "channel_url": info.get("channel_url"),
         "duration": info.get("duration"),
         "views": info.get("view_count"),

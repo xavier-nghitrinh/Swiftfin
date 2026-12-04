@@ -1299,6 +1299,9 @@ const App = {
     // Returning from the video bar to the same video keeps the running playback instead of restarting it
     const resumingActive = Player.isActive && Player.currentVideo?.video_id === videoId;
 
+    // Silence the previous video right away instead of letting it play until the new stream resolves
+    if (Player.isActive && !resumingActive) Player.stop(true);
+
     // The stream resolves in parallel with the header; DB-only details render the header for YouTube videos without waiting on yt-dlp.
     const playbackPromise = resumingActive ? null : api.getPlayback(videoId, null, Player.defaultQuality());
     if (playbackPromise) playbackPromise.catch(() => {});
@@ -1646,6 +1649,7 @@ const App = {
       progressPercent = Math.min(100, (video.playback_position / video.duration) * 100);
     }
 
+    const canOpenChannel = !!video.channel_id && !['movie', 'show', 'episode'].includes(video.media_type);
     card.innerHTML = `
       <div class="thumbnail-box">
         <img src="${thumbUrl}" loading="lazy" alt="${this.escapeHtml(title)}">
@@ -1655,7 +1659,7 @@ const App = {
       </div>
       <div class="video-info">
         <h4 class="video-title">${this.escapeHtml(title)}</h4>
-        <div class="video-subtext">${this.escapeHtml(video.channel_name)}</div>
+        <div class="video-subtext ${canOpenChannel ? 'channel-link' : ''}">${this.escapeHtml(video.channel_name)}</div>
         <div class="video-subtext">${[viewsText, uploadTimeAgo].filter(Boolean).join(' • ')}</div>
       </div>
       <button class="btn-icon card-action-btn" title="More options">
@@ -1668,6 +1672,13 @@ const App = {
       if (window.Player) Player.blessFromUserGesture();
       window.location.hash = `#watch/${encodeURIComponent(video.video_id)}`;
     });
+
+    if (canOpenChannel) {
+      card.querySelector('.channel-link').addEventListener('click', (e) => {
+        e.stopPropagation();
+        window.location.hash = `#yt-channel/${encodeURIComponent(video.channel_id)}`;
+      });
+    }
 
     card.querySelector('.card-action-btn').addEventListener('click', (e) => {
       e.stopPropagation();

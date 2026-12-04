@@ -52,7 +52,7 @@ For Jellyfin credentials, user/library IDs, and migration steps, see [JELLYFIN_S
    - **Fullscreen Support:** Desktop Fullscreen API + iOS Safari WebKit fullscreen.
    - **Background Playback on Lock Screen:** Utilizes `MediaSession API` so audio/video continues playing until the end of the file when phone screen is locked.
    - **Automatic Progress Sync:** Position reported every 3 seconds to keep resume points.
-   - **Up Next:** The Up Next list has a Related option that shows YouTube's related videos, newest first, so videos outside your subscriptions and current channel can appear. The Feed option keeps the subscribed-channel list.
+   - **Up Next:** The Up Next list has a Related option that shows YouTube's related videos, newest first, so videos outside your subscriptions and current channel can appear. The Feed option keeps the subscribed-channel list. Tapping the channel name on an Up Next card opens that channel, and related and radio titles are requested in Vietnamese (`hl=vi`), so they show the Vietnamese translation when YouTube has one.
 
 5. **Users & Subscriptions:**
    - Each user has their own watch progress and resume positions for YouTube videos, movies and episodes.

@@ -302,7 +302,7 @@ class PlaybackService:
             "title": info.get("title") or video_id,
             "description": info.get("description") or "",
             "upload_date": upload_date,
-            "channel_id": "",
+            "channel_id": info.get("channel_id") or "",
             "channel_name": info.get("channel") or "",
             "channel_thumbnail_url": "",
             "duration": info.get("duration"),
