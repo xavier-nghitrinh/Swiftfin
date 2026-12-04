@@ -85,6 +85,10 @@ def build_router(current_user: Callable[..., Dict[str, Any]]) -> APIRouter:
     def related(video_id: str):
         return live.related(video_id)
 
+    @router.get("/radio/{video_id}")
+    def radio(video_id: str):
+        return live.radio(video_id)
+
     @router.get("/video/{video_id}")
     def video(video_id: str):
         live.check_ids(video_id)

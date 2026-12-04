@@ -9,7 +9,7 @@ const App = {
   previousRouteHash: '#home',
   routeHistory: [],
   currentWatchData: null,
-  upNextSource: 'feed', // 'feed' or 'channel'
+  upNextSource: 'related', // 'related' or 'channel'
   youtubeUnwatchedOnly: true, // Shared Unwatched / All Videos toggle for YouTube, Channel and Movies
   ytContinueMode: 'in_progress', // Continue Watching shelf: 'in_progress' or 'recent'
   searchQuery: '',
@@ -1613,8 +1613,8 @@ const App = {
         const res = await api.getYtChannel(this.currentWatchData.channel_id, { limit: 25 });
         items = (res.videos || []).map((video) => this.toYtCard(video));
       } else {
-        const res = await api.getHomeFeed(25, 0, true);
-        items = res.items || [];
+        const res = await api.getYtRelated(this.currentWatchVideoId);
+        items = (res.videos || []).map((video) => this.toYtCard(video));
       }
 
       const filtered = items.filter((v) => v.video_id !== this.currentWatchVideoId);

@@ -106,6 +106,7 @@ SUBTITLE_CACHE_TTL = 60 * 60
 _feeds: dict[tuple, tuple[float, "_Feed"]] = {}
 _feed_lock = threading.Lock()
 _related_cache: dict[str, tuple[float, list[dict]]] = {}
+RADIO_LIMIT = 30
 _video_cache: dict[str, tuple[float, dict]] = {}
 _cache_lock = threading.Lock()
 _info_locks: dict[str, threading.Lock] = {}
@@ -828,6 +829,11 @@ def channel_playlists(ref: str) -> dict:
     return {"channel": {"name": channel, "id": channel_id}, "playlists": playlists}
 
 
+def _newest_first(cards: list[dict]) -> list[dict]:
+    """Sort by upload age, newest first. Cards without a known age keep their order at the end."""
+    return sorted(cards, key=lambda c: (c.get("age") is None, c.get("age") or 0))
+
+
 def related(video_id: str) -> dict:
     if not VIDEO_ID.fullmatch(video_id):
         raise HTTPException(status_code=404, detail="Video not found")
@@ -845,8 +851,24 @@ def related(video_id: str) -> dict:
             continue
         seen.add(card["id"])
         videos.append(card)
+    videos = _newest_first(videos)
     with _cache_lock:
         _related_cache[video_id] = (now, videos)
+    return {"videos": videos}
+
+
+def radio(video_id: str) -> dict:
+    """Songs similar to this one, from YouTube Music's radio mix. Flat extraction keeps it to a few seconds."""
+    if not VIDEO_ID.fullmatch(video_id):
+        raise HTTPException(status_code=404, detail="Video not found")
+    url = f"https://music.youtube.com/watch?v={video_id}&list=RDAMVM{video_id}"
+    info = _extract(url, use_cookies=False, extract_flat=True, playlistend=RADIO_LIMIT)
+    videos, seen = [], {video_id}
+    for entry in info.get("entries") or []:
+        card = _flat_card(entry)
+        if card and card["id"] not in seen:
+            seen.add(card["id"])
+            videos.append(card)
     return {"videos": videos}
 
 

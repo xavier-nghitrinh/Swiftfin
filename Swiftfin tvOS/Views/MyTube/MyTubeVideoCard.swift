@@ -68,6 +68,9 @@ struct MyTubeVideoCard: View {
     @PlayMedia
     private var playMedia
 
+    @Router
+    private var router
+
     @State
     private var video: MyTubeVideo
 
@@ -153,14 +156,26 @@ struct MyTubeVideoCard: View {
     private func openPlaylistPicker() {
         Task { @MainActor in
             do {
+                if MyTubeClient.shared.userId == nil {
+                    _ = try await MyTubeClient.shared.resolveCurrentUser()
+                }
                 musicPlaylists = try await MyTubeClient.shared.getMusicPlaylists()
                 playlistError = nil
             } catch {
                 musicPlaylists = []
-                playlistError = "Could not load playlists."
+                playlistError = "Could not load playlists: \(error.localizedDescription)"
             }
             showPlaylistPicker = true
         }
+    }
+
+    private func goToChannel(channelId: String) {
+        let channel = MyTubeYouTubeChannelResult(
+            id: channelId,
+            name: video.channelName ?? "Channel",
+            thumbnailUrl: nil
+        )
+        router.route(to: .myTubeYouTubeListing(source: .channel(channel)))
     }
 
     private func addToPlaylist(_ playlist: MyTubeMusicPlaylist) {
@@ -181,7 +196,7 @@ struct MyTubeVideoCard: View {
                     Text(playlistError)
                 }
 
-                if musicPlaylists.isEmpty {
+                if musicPlaylists.isEmpty, playlistError == nil {
                     Text("No playlists yet. Create one in the MyTube web app; tvOS can only add to existing playlists.")
                 } else {
                     ForEach(musicPlaylists) { playlist in
@@ -245,6 +260,14 @@ struct MyTubeVideoCard: View {
                     openPlaylistPicker()
                 } label: {
                     Label("Add to Playlist", systemImage: "text.badge.plus")
+                }
+
+                if let channelId = video.channelId, !channelId.isEmpty {
+                    Button {
+                        goToChannel(channelId: channelId)
+                    } label: {
+                        Label("Go to Channel", systemImage: "person.crop.circle")
+                    }
                 }
             }
         }

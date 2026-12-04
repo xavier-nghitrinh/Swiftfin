@@ -15,7 +15,9 @@ const MusicPlayer = {
   countedPlay: false,
   isSeeking: false,
   queueVisible: false,
-  pickerTrack: null,
+  radioTracks: [], // Similar songs for the current track, shown as the Radio shelf under the queue
+  radioFor: null,
+  radioCache: new Map(),
   pickerToken: 0,
   wantPlaying: false, // True until the user or OS explicitly pauses; used by the lock-screen auto-resume guard
   lastHideTime: 0,
@@ -159,6 +161,8 @@ const MusicPlayer = {
     this.queue = [];
     this.sourceOrder = [];
     this.index = -1;
+    this.radioTracks = [];
+    this.radioFor = null;
     this.countedPlay = false;
     this.closePicker();
     this.closeNow();
@@ -250,9 +254,14 @@ const MusicPlayer = {
   loadCurrent(autoplay) {
     const track = this.current();
     if (!track) return;
+    if (track.radio && !track.imported) {
+      this.importRadioTrack(track, autoplay);
+      return;
+    }
     this.countedPlay = false;
     this.attachSource(track.stream_url);
     this.audio.currentTime = 0;
+    if (this.queueVisible) this.loadRadio(track);
 
     document.getElementById('music-mini').style.display = 'flex';
     document.body.classList.add('music-active');
@@ -821,8 +830,64 @@ const MusicPlayer = {
     document.getElementById('music-now-body').style.display = this.queueVisible ? 'none' : '';
     document.getElementById('music-now-footer').style.display = this.queueVisible ? 'none' : '';
     document.getElementById('music-queue').style.display = this.queueVisible ? 'block' : 'none';
+    if (this.queueVisible) this.loadRadio(this.current());
     this.renderQueue();
   },
+
+  // Radio tracks are YouTube videos, so each one imports before it plays (lyrics and play history need the stored video)
+  toRadioTrack(video) {
+    return {
+      track_id: video.id,
+      title: video.title,
+      artist: video.channel || '',
+      image_url: video.thumbnail || '',
+      stream_url: `/api/yt/hls/${video.id}/audio.m3u8`,
+      radio: true,
+      imported: false,
+    };
+  },
+
+  async loadRadio(track) {
+    if (!track) return;
+    const id = track.track_id;
+    this.radioFor = id;
+    if (!this.radioCache.has(id)) {
+      try {
+        const res = await api.getYtRadio(id);
+        this.radioCache.set(id, (res.videos || []).map((video) => this.toRadioTrack(video)));
+      } catch (err) {
+        console.warn('Failed to load radio:', err);
+        if (this.radioFor === id) this.radioTracks = [];
+        this.renderQueue();
+        return;
+      }
+    }
+    if (this.radioFor !== id) return;
+    this.radioTracks = this.radioCache.get(id);
+    this.renderQueue();
+  },
+
+  async importRadioTrack(track, autoplay) {
+    try {
+      await api.importYtVideo(track.track_id);
+      track.imported = true;
+    } catch (err) {
+      App.showToast('Could not load this track');
+      if (this.current() === track && this.index + 1 < this.queue.length) this.next();
+      return;
+    }
+    if (this.current() === track) this.loadCurrent(autoplay);
+  },
+
+  // Starting a radio track keeps what already played and replaces the upcoming queue with the rest of the radio
+  playRadio(i) {
+    const played = this.queue.slice(0, this.index + 1);
+    this.queue = [...played, ...this.radioTracks.slice(i)];
+    this.sourceOrder = this.queue.slice();
+    this.index = played.length;
+    this.loadCurrent(true);
+  },
+
 
   renderQueue() {
     const list = document.getElementById('music-queue');
@@ -838,28 +903,10 @@ const MusicPlayer = {
       const row = document.createElement('div');
       row.className = 'music-queue-item' + (i === this.index ? ' current' : '');
 
-      const info = document.createElement('button');
-      info.type = 'button';
-      info.className = 'music-queue-info';
-      info.addEventListener('click', () => {
+      const info = this.buildQueueInfo(track, () => {
         this.index = i;
         this.loadCurrent(true);
       });
-      const art = document.createElement('img');
-      art.className = 'music-art music-queue-art';
-      art.alt = '';
-      art.loading = 'lazy';
-      art.src = track.image_url || '';
-      const text = document.createElement('div');
-      text.className = 'music-queue-text';
-      const title = document.createElement('div');
-      title.className = 'music-queue-name';
-      title.textContent = track.title;
-      const artist = document.createElement('div');
-      artist.className = 'music-queue-artist';
-      artist.textContent = track.artist || '';
-      text.append(title, artist);
-      info.append(art, text);
       row.append(info);
 
       if (i !== this.index) {
@@ -873,7 +920,43 @@ const MusicPlayer = {
       }
       list.append(row);
     });
+
+    if (!this.radioTracks.length) return;
+    const radioHeading = document.createElement('div');
+    radioHeading.className = 'music-queue-title';
+    radioHeading.textContent = 'Radio';
+    list.append(radioHeading);
+    this.radioTracks.forEach((track, i) => {
+      const row = document.createElement('div');
+      row.className = 'music-queue-item';
+      row.append(this.buildQueueInfo(track, () => this.playRadio(i)));
+      list.append(row);
+    });
   },
+
+  buildQueueInfo(track, onClick) {
+    const info = document.createElement('button');
+    info.type = 'button';
+    info.className = 'music-queue-info';
+    info.addEventListener('click', onClick);
+    const art = document.createElement('img');
+    art.className = 'music-art music-queue-art';
+    art.alt = '';
+    art.loading = 'lazy';
+    art.src = track.image_url || '';
+    const text = document.createElement('div');
+    text.className = 'music-queue-text';
+    const title = document.createElement('div');
+    title.className = 'music-queue-name';
+    title.textContent = track.title;
+    const artist = document.createElement('div');
+    artist.className = 'music-queue-artist';
+    artist.textContent = track.artist || '';
+    text.append(title, artist);
+    info.append(art, text);
+    return info;
+  },
+
 
   removeFromQueue(i) {
     if (i === this.index) return;

@@ -257,6 +257,22 @@ def test_home_feed_only_lists_subscribed_yt_channels(temp_db):
     items = client.get("/api/home", headers=headers).json()["items"]
     assert [item["video_id"] for item in items] == ["a1"]
 
+def test_newest_first_puts_unknown_ages_last():
+    from backend.youtube import live
+
+    cards = [{"id": "old", "age": None}, {"id": "day", "age": 86400}, {"id": "hour", "age": 3600}]
+    assert [c["id"] for c in live._newest_first(cards)] == ["hour", "day", "old"]
+
+
+def test_radio_drops_the_seed_and_duplicate_entries(monkeypatch):
+    from backend.youtube import live
+
+    seed = "dQw4w9WgXcQ"
+    entries = [{"id": seed}, {"id": "AAAAAAAAAAA", "title": "A"}, {"id": "AAAAAAAAAAA", "title": "A"}, {"id": "BBBBBBBBBBB"}]
+    monkeypatch.setattr(live, "_extract", lambda url, **kwargs: {"entries": entries})
+    assert [v["id"] for v in live.radio(seed)["videos"]] == ["AAAAAAAAAAA", "BBBBBBBBBBB"]
+
+
 def test_extract_words_reads_word_timings_and_skips_other_annotations():
     response = {
         "outputs": [{"content": [

@@ -183,6 +183,7 @@ struct MyTubeArtworkView: View {
     }
 
     private func decodeBase64IfPresent() {
+        base64Image = nil
         guard let imagePath, imagePath.starts(with: "data:image/"),
               let commaIndex = imagePath.firstIndex(of: ",") else { return }
 
@@ -219,7 +220,9 @@ struct MyTubeArtworkView: View {
             .frame(width: geometry.size.width, height: geometry.size.height)
             .clipped()
         }
-        .onAppear(perform: decodeBase64IfPresent)
+        .onChange(of: imagePath, initial: true) { _, _ in
+            decodeBase64IfPresent()
+        }
     }
 
     private var placeholder: some View {

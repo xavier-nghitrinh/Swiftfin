@@ -202,6 +202,14 @@ const api = {
     return this.getYt('/channel/playlists', { ref });
   },
 
+  getYtRelated(videoId) {
+    return this.getYt(`/related/${encodeURIComponent(videoId)}`);
+  },
+
+  getYtRadio(videoId) {
+    return this.getYt(`/radio/${encodeURIComponent(videoId)}`);
+  },
+
   async getYtPlaylist(playlistId, { offset = 0, limit = 50 } = {}) {
     const params = new URLSearchParams({ offset, limit });
     const res = await this.request(`${API_BASE}/yt/playlist/${encodeURIComponent(playlistId)}?${params}`);
