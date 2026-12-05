@@ -75,10 +75,11 @@ enum MyTubeYouTubeTrackFilter {
             picked = [first]
         }
 
-        return picked.map { track in
-            let name = track.title ?? track.language ?? track.index
-            let isOriginal = track.index == original?.index && !name.lowercased().contains("original")
-            return MyTubeYouTubeAudioChoice(track: track, title: isOriginal ? "\(name) (original)" : name)
+        var labels = Set<String>()
+        return picked.compactMap { track in
+            let label = shortLabel(language: track.language, fallback: track.title ?? track.index)
+            guard labels.insert(label).inserted else { return nil }
+            return MyTubeYouTubeAudioChoice(track: track, title: label)
         }
     }
 
@@ -108,11 +109,18 @@ enum MyTubeYouTubeTrackFilter {
             picked.append(current)
         }
 
-        return picked.map { track in
-            let name = track.title ?? track.language ?? track.index
-            let labelAsOriginal = track.index == original?.index && !name.lowercased().contains("original")
-            return MyTubeYouTubeSubtitleChoice(track: track, title: labelAsOriginal ? "\(name) (original)" : name)
+        var labels = Set<String>()
+        return picked.compactMap { track in
+            let label = shortLabel(language: track.language, fallback: track.title ?? track.index)
+            guard labels.insert(label).inserted else { return nil }
+            return MyTubeYouTubeSubtitleChoice(track: track, title: label)
         }
+    }
+
+    /// The language code (`en`, `vi`), which is what the panel shows. Falls back to the name when there is no code.
+    private static func shortLabel(language: String?, fallback: String) -> String {
+        let code = (language ?? "").lowercased().split(separator: "-").first.map(String.init) ?? ""
+        return code.isEmpty || code.contains("orig") ? fallback : code
     }
 
     private static func isLanguage(_ language: String?, _ title: String, _ code: String, _ name: String) -> Bool {
@@ -124,9 +132,12 @@ enum MyTubeYouTubeTrackFilter {
 @MainActor
 final class MyTubeYouTubePlayerModel: ObservableObject {
 
-    static let speedOptions: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+    static let speedOptions: [Float] = [1.0, 1.25, 1.5, 1.75, 2.0]
 
-    let videoId: String
+    /// Quality offered in the panel: 1080p (what auto serves) and 4K when YouTube has it.
+    private static let qualityIds = ["1080p", "2160p"]
+
+    private(set) var videoId: String
     let player = AVPlayer()
 
     weak var playerController: AVPlayerViewController?
@@ -145,6 +156,10 @@ final class MyTubeYouTubePlayerModel: ObservableObject {
 
     @Published
     private(set) var playback: MyTubeYouTubePlayback?
+
+    /// Suggested videos for the current one, shown as a carousel in the options panel.
+    @Published
+    private(set) var related: [MyTubeYouTubeCard] = []
 
     @Published
     private(set) var subtitleText: String?
@@ -176,14 +191,39 @@ final class MyTubeYouTubePlayerModel: ObservableObject {
     func load() async {
         guard playback == nil, !didStop else { return }
 
+        let id = videoId
         isLoading = true
+        Task { await loadRelated(for: id) }
         do {
-            let info = try await MyTubeClient.shared.getPlayback(videoId: videoId)
+            let info = try await MyTubeClient.shared.getPlayback(videoId: id)
+            guard id == videoId else { return }
             apply(info, startAt: info.watched ? 0 : info.playbackPosition)
         } catch {
+            guard id == videoId else { return }
             isLoading = false
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// Plays a related video in place. Progress for the current video is saved first.
+    func play(videoId newId: String) {
+        guard newId != videoId, !didStop else { return }
+
+        reportCurrentProgress()
+        statusObservation = nil
+        player.pause()
+
+        videoId = newId
+        playback = nil
+        related = []
+        cues = []
+        subtitleText = nil
+        selectedSubtitleIndex = nil
+        errorMessage = nil
+        isLoading = true
+        menuVersion += 1
+
+        Task { await load() }
     }
 
     func setQuality(_ quality: String, audio: String?) async {
@@ -215,6 +255,22 @@ final class MyTubeYouTubePlayerModel: ObservableObject {
     var subtitleChoices: [MyTubeYouTubeSubtitleChoice] {
         guard let playback else { return [] }
         return MyTubeYouTubeTrackFilter.subtitles(playback.subtitles, selected: selectedSubtitleIndex)
+    }
+
+    /// 1080p and 4K (when YouTube has it). Lower qualities are not offered.
+    var qualityChoices: [MyTubeYouTubeQuality] {
+        guard let playback else { return [] }
+        return playback.qualities.filter { Self.qualityIds.contains($0.id) }
+    }
+
+    /// Auto serves about 1080p, so it is shown as 1080p.
+    func isQualitySelected(_ quality: MyTubeYouTubeQuality) -> Bool {
+        let current = playback?.currentQuality == "auto" ? "1080p" : playback?.currentQuality
+        return quality.id == current
+    }
+
+    static func qualityLabel(_ id: String) -> String {
+        id == "2160p" ? "4K" : id
     }
 
     func setSpeed(_ speed: Float) {
@@ -296,9 +352,10 @@ final class MyTubeYouTubePlayerModel: ObservableObject {
         let audio = playback.selectedAudioIndex
         let qualityParameter = Self.qualityParameter(for: playback.currentQuality)
 
-        if !playback.qualities.isEmpty {
-            let actions = playback.qualities.map { quality in
-                UIAction(title: quality.label, state: quality.isActive ? .on : .off) { [weak self] _ in
+        let qualityChoices = self.qualityChoices
+        if !qualityChoices.isEmpty {
+            let actions = qualityChoices.map { quality in
+                UIAction(title: Self.qualityLabel(quality.id), state: isQualitySelected(quality) ? .on : .off) { [weak self] _ in
                     Task { @MainActor [weak self] in await self?.setQuality(quality.id, audio: audio) }
                 }
             }
@@ -424,6 +481,21 @@ final class MyTubeYouTubePlayerModel: ObservableObject {
         Task { await MyTubeClient.shared.reportProgress(videoId: id, position: seconds, duration: duration) }
     }
 
+    private func loadRelated(for id: String) async {
+        guard let videos = try? await MyTubeClient.shared.getYtRelated(videoId: id) else { return }
+        guard id == videoId, !didStop else { return }
+        related = videos
+    }
+
+    private func reportCurrentProgress() {
+        guard playback != nil, !isLoading else { return }
+
+        let id = videoId
+        let position = cmSeconds(player.currentTime())
+        let duration = currentDuration
+        Task { await MyTubeClient.shared.reportProgress(videoId: id, position: position, duration: duration) }
+    }
+
     private func updateSubtitle(at seconds: Double) {
         let text = cues.first { $0.start <= seconds && seconds < $0.end }?.text
         if text != subtitleText {
@@ -488,7 +560,7 @@ private enum MyTubeVTTParser {
     }
 }
 
-/// Subtitle, audio, quality, and speed choices in the swipe-down info panel, one column each.
+/// Options on two rows (subtitles and audio, then quality and speed), with related videos in a carousel below.
 /// Selecting an option leaves the panel open; Menu closes it.
 private struct MyTubeYouTubeTrackPanel: View {
 
@@ -497,84 +569,136 @@ private struct MyTubeYouTubeTrackPanel: View {
 
     var body: some View {
         ScrollView {
-            if let playback = model.playback {
-                let subtitleChoices = model.subtitleChoices
-                let audioChoices = model.audioChoices
-
-                HStack(alignment: .top, spacing: 40) {
-                    if !subtitleChoices.isEmpty {
-                        column("Subtitles") {
-                            choiceButton("Off", isSelected: model.selectedSubtitleIndex == nil) {
-                                model.chooseSubtitle(nil)
-                            }
-
-                            ForEach(subtitleChoices) { choice in
-                                choiceButton(choice.title, isSelected: choice.track.index == model.selectedSubtitleIndex) {
-                                    model.chooseSubtitle(choice.track)
-                                }
-                            }
-                        }
-                    }
-
-                    if audioChoices.count > 1 {
-                        column("Audio") {
-                            ForEach(audioChoices) { choice in
-                                choiceButton(choice.title, isSelected: choice.track.index == playback.selectedAudioIndex) {
-                                    model.chooseAudio(choice.track.index)
-                                }
-                            }
-                        }
-                    }
-
-                    if !playback.qualities.isEmpty {
-                        column("Quality") {
-                            ForEach(playback.qualities) { quality in
-                                choiceButton(quality.label, isSelected: quality.isActive) {
-                                    model.chooseQuality(quality.id)
-                                }
-                            }
-                        }
-                    }
-
-                    column("Speed") {
-                        ForEach(MyTubeYouTubePlayerModel.speedOptions, id: \.self) { option in
-                            choiceButton(MyTubeYouTubePlayerModel.speedLabel(option), isSelected: option == model.speed) {
-                                model.setSpeed(option)
-                            }
-                        }
-                    }
+            VStack(alignment: .leading, spacing: 30) {
+                if let playback = model.playback {
+                    optionRows(playback)
                 }
-                .padding(.horizontal, 60)
-                .padding(.vertical, 40)
+
+                if !model.related.isEmpty {
+                    relatedCarousel
+                }
             }
+            .padding(.horizontal, 60)
+            .padding(.vertical, 30)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         // A dark backdrop keeps the options readable over bright video.
         .background(Color.black.opacity(0.7).ignoresSafeArea())
     }
 
-    private func column<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private func optionRows(_ playback: MyTubeYouTubePlayback) -> some View {
+        let subtitleChoices = model.subtitleChoices
+        let audioChoices = model.audioChoices
+        let qualityChoices = model.qualityChoices
+
+        return VStack(alignment: .leading, spacing: 20) {
+            HStack(alignment: .center, spacing: 50) {
+                if !subtitleChoices.isEmpty {
+                    group("Subtitles") {
+                        chip("Off", isSelected: model.selectedSubtitleIndex == nil) {
+                            model.chooseSubtitle(nil)
+                        }
+
+                        ForEach(subtitleChoices) { choice in
+                            chip(choice.title, isSelected: choice.track.index == model.selectedSubtitleIndex) {
+                                model.chooseSubtitle(choice.track)
+                            }
+                        }
+                    }
+                }
+
+                if audioChoices.count > 1 {
+                    group("Audio") {
+                        ForEach(audioChoices) { choice in
+                            chip(choice.title, isSelected: choice.track.index == playback.selectedAudioIndex) {
+                                model.chooseAudio(choice.track.index)
+                            }
+                        }
+                    }
+                }
+            }
+
+            HStack(alignment: .center, spacing: 50) {
+                if !qualityChoices.isEmpty {
+                    group("Quality") {
+                        ForEach(qualityChoices) { quality in
+                            chip(
+                                MyTubeYouTubePlayerModel.qualityLabel(quality.id),
+                                isSelected: model.isQualitySelected(quality)
+                            ) {
+                                model.chooseQuality(quality.id)
+                            }
+                        }
+                    }
+                }
+
+                group("Speed") {
+                    ForEach(MyTubeYouTubePlayerModel.speedOptions, id: \.self) { option in
+                        chip(MyTubeYouTubePlayerModel.speedLabel(option), isSelected: option == model.speed) {
+                            model.setSpeed(option)
+                        }
+                    }
+                }
+            }
+        }
+        .focusSection()
+    }
+
+    private var relatedCarousel: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Related")
+                .font(.headline)
+                .foregroundStyle(.secondary)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 40) {
+                    ForEach(model.related) { card in
+                        MyTubeTileButton {
+                            model.play(videoId: card.id)
+                        } content: { isFocused in
+                            VStack(alignment: .leading, spacing: 10) {
+                                MyTubeThumbnailView(video: card.asVideo, aspectRatio: 16 / 9, isFocused: isFocused)
+                                    .frame(width: 320)
+
+                                Text(card.title)
+                                    .font(.callout)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(width: 320, alignment: .leading)
+
+                                if let channelName = card.channelName, !channelName.isEmpty {
+                                    Text(channelName)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .frame(width: 320, alignment: .leading)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 20)
+            }
+        }
+        .focusSection()
+    }
+
+    private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 16) {
             Text(title)
                 .font(.headline)
                 .foregroundStyle(.secondary)
             content()
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
         .focusSection()
     }
 
-    private func choiceButton(_ title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+    private func chip(_ title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack {
-                Text(title)
-                    .lineLimit(1)
-                Spacer()
-                if isSelected {
-                    Image(systemName: "checkmark")
-                }
-            }
-            .frame(maxWidth: .infinity)
+            Text(title)
+                .lineLimit(1)
         }
+        .buttonStyle(MyTubeCompactButtonStyle(isSelected: isSelected))
     }
 }
 

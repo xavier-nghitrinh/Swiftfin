@@ -304,6 +304,14 @@ final class MyTubeClient {
         return response.videos
     }
 
+    /// Videos YouTube suggests after the given video. Same `{ "videos": [...] }` shape as radio.
+    func getYtRelated(videoId: String) async throws -> [MyTubeYouTubeCard] {
+        let base = try baseURL()
+        let url = base.appendingPathComponent("yt").appendingPathComponent("related").appendingPathComponent(videoId)
+        let response: MyTubeMusicRadioResponse = try await fetch(url)
+        return response.videos
+    }
+
     /// Saves a YouTube video to the library so that lyrics and play history can refer to it.
     func importYouTubeVideo(videoId: String) async throws {
         let base = try baseURL()

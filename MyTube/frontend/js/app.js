@@ -389,6 +389,10 @@ const App = {
   },
 
   goBack() {
+    if (MusicPlayer.isNowOpen()) {
+      MusicPlayer.closeNow();
+      return;
+    }
     if (this.routeHistory.length > 1) {
       this.routeHistory.pop(); // current
       const prev = this.routeHistory.pop();

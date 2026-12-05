@@ -78,6 +78,12 @@ final class MyTubeMusicPlayer: ObservableObject {
         return queue[currentIndex]
     }
 
+    /// The song that plays after the current one, if there is one.
+    var nextTrack: MyTubeMusicTrack? {
+        guard let currentIndex, queue.indices.contains(currentIndex + 1) else { return nil }
+        return queue[currentIndex + 1]
+    }
+
     /// After a failed track, the play button retries that track. A radio track shows an hourglass while it imports.
     var playPauseSymbol: String {
         if errorMessage != nil { return "arrow.clockwise" }

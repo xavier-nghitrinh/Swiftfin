@@ -15,9 +15,9 @@ const MusicPlayer = {
   countedPlay: false,
   isSeeking: false,
   queueVisible: false,
-  radioTracks: [], // Similar songs for the current track, shown as the Radio shelf under the queue
-  radioFor: null,
-  radioCache: new Map(),
+  radioOn: false, // Set by Start radio; the Up Next list is then extended with related songs as it runs out
+  radioExtending: false,
+  radioCache: new Map(), // Key: track_id. Value: related tracks for that seed
   pickerToken: 0,
   wantPlaying: false, // True until the user or OS explicitly pauses; used by the lock-screen auto-resume guard
   lastHideTime: 0,
@@ -80,6 +80,11 @@ const MusicPlayer = {
     document.getElementById('music-now-translate').addEventListener('click', () => this.toggleTranslation());
     document.getElementById('music-now-add').addEventListener('click', () => this.openPicker(this.current()));
     document.getElementById('music-now-artist').addEventListener('click', () => this.openArtist());
+    document.getElementById('music-now-radio').addEventListener('click', () => this.startRadio());
+    // Phone back gesture closes the now-playing panel instead of leaving the page
+    window.addEventListener('popstate', () => {
+      if (this.isNowOpen()) this.closeNow({ fromHistory: true });
+    });
 
     const seek = document.getElementById('music-seek');
     seek.addEventListener('input', () => {
@@ -114,6 +119,7 @@ const MusicPlayer = {
 
     this.sourceOrder = tracks.slice();
     this.shuffleOn = shuffle;
+    this.radioOn = false;
     const requested = startIndex ?? (shuffle ? Math.floor(Math.random() * tracks.length) : 0);
     let start = Math.min(Math.max(requested, 0), tracks.length - 1);
     if (shuffle) {
@@ -152,17 +158,21 @@ const MusicPlayer = {
     this.updatePlayUi();
   },
 
-  stop() {
-    if (!this.audio) return;
+  // Silences the outgoing track right away, so a slow import or stream never leaves the old song playing
+  silenceAudio() {
     this.requestPause();
     this.destroyHls();
     this.audio.removeAttribute('src');
     this.audio.load();
+  },
+
+  stop() {
+    if (!this.audio) return;
+    this.silenceAudio();
     this.queue = [];
     this.sourceOrder = [];
     this.index = -1;
-    this.radioTracks = [];
-    this.radioFor = null;
+    this.radioOn = false;
     this.countedPlay = false;
     this.closePicker();
     this.closeNow();
@@ -254,20 +264,21 @@ const MusicPlayer = {
   loadCurrent(autoplay) {
     const track = this.current();
     if (!track) return;
-    if (track.radio && !track.imported) {
-      this.importRadioTrack(track, autoplay);
-      return;
-    }
+    this.silenceAudio();
     this.countedPlay = false;
-    this.attachSource(track.stream_url);
-    this.audio.currentTime = 0;
-    if (this.queueVisible) this.loadRadio(track);
 
     document.getElementById('music-mini').style.display = 'flex';
     document.body.classList.add('music-active');
     this.updateMeta(track);
     this.refreshProgress();
     this.renderQueue();
+
+    if (track.radio && !track.imported) {
+      this.importRadioTrack(track, autoplay);
+      return;
+    }
+    this.attachSource(track.stream_url);
+    this.audio.currentTime = 0;
 
     if (autoplay) {
       this.audio.play().catch((err) => this.onPlayError(err));
@@ -330,7 +341,16 @@ const MusicPlayer = {
     if (this.index + 1 < this.queue.length) {
       this.index++;
       this.loadCurrent(true);
-    } else if (this.repeatMode === 'all') {
+    } else if (this.radioOn) {
+      this.silenceAudio();
+      this.extendRadio();
+    } else {
+      this.finishQueue();
+    }
+  },
+
+  finishQueue() {
+    if (this.repeatMode === 'all') {
       this.index = 0;
       this.loadCurrent(true);
     } else {
@@ -810,19 +830,38 @@ const MusicPlayer = {
     this.renderQueue();
   },
 
+  isNowOpen() {
+    return document.getElementById('music-now').style.display !== 'none';
+  },
+
+  openNow() {
+    if (!this.current()) return;
+    // The history entry lets the back gesture close the panel; closeNow removes it again
+    if (!this.isNowOpen()) history.pushState({ musicNow: true }, '');
+    document.getElementById('music-now').style.display = 'flex';
+    this.updateFavoriteUi();
+    this.renderQueue();
+  },
+
   openArtist() {
     const track = this.current();
     if (!track || !track.artist) return;
-    this.closeNow();
+    this.closeNow({ keepHistory: true });
     window.location.hash = `#music/artist/${encodeURIComponent(track.artist)}`;
   },
 
-  closeNow() {
+  // keepHistory: the caller is about to change the route, so the entry is kept as a plain one instead of rewinding
+  // fromHistory: the browser back gesture already removed the entry
+  closeNow({ keepHistory = false, fromHistory = false } = {}) {
+    const wasOpen = this.isNowOpen();
     this.queueVisible = false;
     document.getElementById('music-now').style.display = 'none';
     document.getElementById('music-now-body').style.display = '';
     document.getElementById('music-now-footer').style.display = '';
     document.getElementById('music-queue').style.display = 'none';
+    if (!wasOpen || fromHistory || !history.state || !history.state.musicNow) return;
+    if (keepHistory) history.replaceState(null, '');
+    else history.back();
   },
 
   toggleQueue() {
@@ -830,7 +869,6 @@ const MusicPlayer = {
     document.getElementById('music-now-body').style.display = this.queueVisible ? 'none' : '';
     document.getElementById('music-now-footer').style.display = this.queueVisible ? 'none' : '';
     document.getElementById('music-queue').style.display = this.queueVisible ? 'block' : 'none';
-    if (this.queueVisible) this.loadRadio(this.current());
     this.renderQueue();
   },
 
@@ -847,24 +885,65 @@ const MusicPlayer = {
     };
   },
 
-  async loadRadio(track) {
-    if (!track) return;
+  async fetchRadio(track) {
     const id = track.track_id;
-    this.radioFor = id;
     if (!this.radioCache.has(id)) {
-      try {
-        const res = await api.getYtRadio(id);
-        this.radioCache.set(id, (res.videos || []).map((video) => this.toRadioTrack(video)));
-      } catch (err) {
-        console.warn('Failed to load radio:', err);
-        if (this.radioFor === id) this.radioTracks = [];
-        this.renderQueue();
-        return;
-      }
+      const res = await api.getYtRadio(id);
+      this.radioCache.set(id, (res.videos || []).map((video) => this.toRadioTrack(video)));
     }
-    if (this.radioFor !== id) return;
-    this.radioTracks = this.radioCache.get(id);
+    return this.radioCache.get(id);
+  },
+
+  // Replaces the Up Next songs after the current one with related songs; the current song keeps playing
+  async startRadio() {
+    const track = this.current();
+    if (!track) return;
+    let related;
+    try {
+      related = await this.fetchRadio(track);
+    } catch (err) {
+      App.showToast('Could not start radio');
+      return;
+    }
+    if (this.current() !== track) return;
+    const upcoming = related
+      .filter((item) => item.track_id !== track.track_id)
+      .map((item) => ({ ...item }));
+    if (!upcoming.length) {
+      App.showToast('No related songs found');
+      return;
+    }
+    this.queue = [...this.queue.slice(0, this.index + 1), ...upcoming];
+    this.sourceOrder = this.queue.slice();
+    this.radioOn = true;
     this.renderQueue();
+    App.showToast('Radio started');
+  },
+
+  // Runs when radio is on and the Up Next list is exhausted: related songs of the last track are appended
+  async extendRadio() {
+    if (this.radioExtending) return;
+    const track = this.current();
+    if (!track) return;
+    this.radioExtending = true;
+    let fresh = [];
+    try {
+      const related = await this.fetchRadio(track);
+      const known = new Set(this.queue.map((item) => item.track_id));
+      fresh = related.filter((item) => !known.has(item.track_id)).map((item) => ({ ...item }));
+    } catch (err) {
+      console.warn('Failed to extend radio:', err);
+    }
+    this.radioExtending = false;
+    if (this.current() !== track) return;
+    if (!fresh.length) {
+      this.finishQueue();
+      return;
+    }
+    this.queue.push(...fresh);
+    this.sourceOrder = this.queue.slice();
+    this.index++;
+    this.loadCurrent(true);
   },
 
   async importRadioTrack(track, autoplay) {
@@ -878,16 +957,6 @@ const MusicPlayer = {
     }
     if (this.current() === track) this.loadCurrent(autoplay);
   },
-
-  // Starting a radio track keeps what already played and replaces the upcoming queue with the rest of the radio
-  playRadio(i) {
-    const played = this.queue.slice(0, this.index + 1);
-    this.queue = [...played, ...this.radioTracks.slice(i)];
-    this.sourceOrder = this.queue.slice();
-    this.index = played.length;
-    this.loadCurrent(true);
-  },
-
 
   renderQueue() {
     const list = document.getElementById('music-queue');
@@ -910,28 +979,24 @@ const MusicPlayer = {
       row.append(info);
 
       if (i !== this.index) {
-        const remove = document.createElement('button');
-        remove.type = 'button';
-        remove.className = 'music-icon-btn';
-        remove.setAttribute('aria-label', 'Remove from queue');
-        remove.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>';
-        remove.addEventListener('click', () => this.removeFromQueue(i));
-        row.append(remove);
+        if (i > this.index + 1) {
+          row.append(this.queueActionButton('Move to top of queue', 'M12 4l-8 8h5v8h6v-8h5z', () => this.pumpUp(i)));
+        }
+        row.append(this.queueActionButton('Remove from queue', 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z', () => this.removeFromQueue(i)));
       }
       list.append(row);
     });
+  },
 
-    if (!this.radioTracks.length) return;
-    const radioHeading = document.createElement('div');
-    radioHeading.className = 'music-queue-title';
-    radioHeading.textContent = 'Radio';
-    list.append(radioHeading);
-    this.radioTracks.forEach((track, i) => {
-      const row = document.createElement('div');
-      row.className = 'music-queue-item';
-      row.append(this.buildQueueInfo(track, () => this.playRadio(i)));
-      list.append(row);
-    });
+  queueActionButton(label, iconPath, onClick) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'music-icon-btn';
+    btn.setAttribute('aria-label', label);
+    btn.title = label;
+    btn.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="${iconPath}"/></svg>`;
+    btn.addEventListener('click', onClick);
+    return btn;
   },
 
   buildQueueInfo(track, onClick) {
@@ -962,6 +1027,14 @@ const MusicPlayer = {
     if (i === this.index) return;
     this.queue.splice(i, 1);
     if (i < this.index) this.index--;
+    this.renderQueue();
+  },
+
+  // Moves an upcoming song to the top of Up next, right after the current song
+  pumpUp(i) {
+    if (i <= this.index + 1 || i >= this.queue.length) return;
+    const [track] = this.queue.splice(i, 1);
+    this.queue.splice(this.index + 1, 0, track);
     this.renderQueue();
   },
 

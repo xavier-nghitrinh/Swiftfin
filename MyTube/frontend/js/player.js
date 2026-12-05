@@ -1082,6 +1082,37 @@ const Player = {
     }
   },
 
+  // Subtitles and audio are offered only in English and Vietnamese. Codes such as "vi-orig" or "en-US" map to their base.
+  languageNames: { en: 'English', vi: 'Vietnamese' },
+
+  englishVietnameseCode(language) {
+    const code = (language || '').toLowerCase().split('-')[0];
+    return code === 'en' || code === 'vi' ? code : null;
+  },
+
+  audioLanguageChoices(tracks) {
+    const best = {};
+    tracks.forEach((track) => {
+      const code = this.englishVietnameseCode(track.language);
+      if (!code) return;
+      const isHigh = /high/i.test(track.title || '');
+      if (!best[code] || (isHigh && !/high/i.test(best[code].title || ''))) best[code] = track;
+    });
+    return Object.keys(this.languageNames).filter((code) => best[code]).map((code) => best[code]);
+  },
+
+  subtitleChoices(subtitles) {
+    // Manually written tracks beat automatic ones, and the original-language variant is used only as a fallback.
+    const rank = (sub) => (/\(auto\)/.test(sub.title || '') ? 2 : 0) + (/orig/i.test(sub.language || '') ? 1 : 0);
+    const best = {};
+    (subtitles || []).forEach((sub) => {
+      const code = this.englishVietnameseCode(sub.language);
+      if (!code) return;
+      if (!best[code] || rank(sub) < rank(best[code])) best[code] = sub;
+    });
+    return Object.keys(this.languageNames).filter((code) => best[code]).map((code) => best[code]);
+  },
+
   // Phones (shorter viewport side <= 600px) start at 480p to save data; everything else starts at 1080p
   defaultQuality() {
     return Math.min(window.innerWidth, window.innerHeight) <= 600 ? '480p' : '1080p';
@@ -1139,13 +1170,24 @@ const Player = {
       this.audioBtn.style.display = 'none';
       return;
     }
-    this.audioBtn.style.display = 'flex';
     this.selectedAudioIndex = selectedIndex ?? audioTracks[0].index;
 
-    audioTracks.forEach((track) => {
+    // The default (high quality) track plays unless English and Vietnamese are both available to switch between.
+    const choices = this.audioLanguageChoices(audioTracks);
+    if (choices.length < 2) {
+      this.audioBtn.style.display = 'none';
+      return;
+    }
+    this.audioBtn.style.display = 'flex';
+    const current = audioTracks.find((t) => String(t.index) === String(this.selectedAudioIndex));
+    const currentCode = this.englishVietnameseCode(current?.language);
+
+    choices.forEach((track) => {
+      const code = this.englishVietnameseCode(track.language);
       const item = document.createElement('div');
-      item.className = `menu-item ${track.index === this.selectedAudioIndex ? 'selected' : ''}`;
-      item.textContent = track.title || `${track.language.toUpperCase()} (${track.codec})`;
+      item.className = `menu-item ${code === currentCode ? 'selected' : ''}`;
+      item.dataset.code = code;
+      item.textContent = this.languageNames[code];
       item.addEventListener('click', (e) => {
         e.stopPropagation();
         this.switchAudioTrack(track.index);
@@ -1167,8 +1209,10 @@ const Player = {
       this.playbackData = data;
       this.loadStreamSource(data, currentPos, wasPlaying);
 
-      this.audioMenu.querySelectorAll('.menu-item').forEach((item, idx) => {
-        item.classList.toggle('selected', data.audio_tracks[idx]?.index === trackIndex);
+      const selected = data.audio_tracks.find((t) => String(t.index) === String(trackIndex));
+      const code = this.englishVietnameseCode(selected?.language);
+      this.audioMenu.querySelectorAll('.menu-item').forEach((item) => {
+        item.classList.toggle('selected', item.dataset.code === code);
       });
     }
   },
@@ -1178,7 +1222,9 @@ const Player = {
     this.clearSubtitles();
     this.subtitleOffset = 0;
 
-    const hasSubtitles = Boolean(subtitles && subtitles.length > 0);
+    const choices = this.subtitleChoices(subtitles);
+    const hasSubtitles = choices.length > 0;
+    this.subBtn.style.display = hasSubtitles ? 'flex' : 'none';
 
     // Shift / Timing controls section
     const shiftContainer = document.createElement('div');
@@ -1256,11 +1302,11 @@ const Player = {
     tracksContainer.appendChild(offItem);
 
     if (hasSubtitles) {
-      subtitles.forEach((sub) => {
+      choices.forEach((sub) => {
         const item = document.createElement('div');
         item.className = 'menu-item';
         item.dataset.subIndex = String(sub.index);
-        item.textContent = sub.title || sub.language.toUpperCase();
+        item.textContent = this.languageNames[this.englishVietnameseCode(sub.language)];
         item.addEventListener('click', (e) => {
           e.stopPropagation();
           this.switchSubtitle(sub.index, sub.url, sub.language, sub.title);

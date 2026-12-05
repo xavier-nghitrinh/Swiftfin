@@ -80,12 +80,6 @@ struct MyTubeVideoCard: View {
     @State
     private var showPlaylistPicker = false
 
-    @State
-    private var musicPlaylists: [MyTubeMusicPlaylist] = []
-
-    @State
-    private var playlistError: String?
-
     var onStatusChanged: (() -> Void)?
 
     init(video: MyTubeVideo, onStatusChanged: (() -> Void)? = nil) {
@@ -153,22 +147,6 @@ struct MyTubeVideoCard: View {
         }
     }
 
-    private func openPlaylistPicker() {
-        Task { @MainActor in
-            do {
-                if MyTubeClient.shared.userId == nil {
-                    _ = try await MyTubeClient.shared.resolveCurrentUser()
-                }
-                musicPlaylists = try await MyTubeClient.shared.getMusicPlaylists()
-                playlistError = nil
-            } catch {
-                musicPlaylists = []
-                playlistError = "Could not load playlists: \(error.localizedDescription)"
-            }
-            showPlaylistPicker = true
-        }
-    }
-
     private func goToChannel(channelId: String) {
         let channel = MyTubeYouTubeChannelResult(
             id: channelId,
@@ -176,38 +154,6 @@ struct MyTubeVideoCard: View {
             thumbnailUrl: nil
         )
         router.route(to: .myTubeYouTubeListing(source: .channel(channel)))
-    }
-
-    private func addToPlaylist(_ playlist: MyTubeMusicPlaylist) {
-        Task { @MainActor in
-            do {
-                try await MyTubeClient.shared.addTrackToMusicPlaylist(playlistId: playlist.id, trackId: video.videoId)
-                showPlaylistPicker = false
-            } catch {
-                playlistError = "Could not add to \(playlist.name)."
-            }
-        }
-    }
-
-    private var playlistPicker: some View {
-        NavigationStack {
-            List {
-                if let playlistError {
-                    Text(playlistError)
-                }
-
-                if musicPlaylists.isEmpty, playlistError == nil {
-                    Text("No playlists yet. Create one in the MyTube web app; tvOS can only add to existing playlists.")
-                } else {
-                    ForEach(musicPlaylists) { playlist in
-                        Button(playlist.name) {
-                            addToPlaylist(playlist)
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Add to Playlist")
-        }
     }
 
     var body: some View {
@@ -257,7 +203,7 @@ struct MyTubeVideoCard: View {
 
             if video.mediaType == "youtube" {
                 Button {
-                    openPlaylistPicker()
+                    showPlaylistPicker = true
                 } label: {
                     Label("Add to Playlist", systemImage: "text.badge.plus")
                 }
@@ -272,7 +218,7 @@ struct MyTubeVideoCard: View {
             }
         }
         .sheet(isPresented: $showPlaylistPicker) {
-            playlistPicker
+            MyTubeAddToPlaylistView(trackId: video.videoId)
         }
     }
 }

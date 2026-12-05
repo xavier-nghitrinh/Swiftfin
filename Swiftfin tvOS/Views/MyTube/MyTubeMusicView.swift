@@ -749,11 +749,31 @@ private struct MyTubeMusicTransportButtons: View {
 /// The focusable controls are the lyrics row (playback, radio, translation, regenerate), which the focus engine selects by itself.
 private struct MyTubeNowPlayingScreen: View {
 
+    /// Awake, then dimmed after a minute with no remote input, then fully black 30 seconds later.
+    /// Playback is not affected.
+    private enum DisplayPhase {
+        case awake
+        case dimmed
+        case off
+    }
+
+    private static let dimAfter: TimeInterval = 60
+    private static let offAfter: TimeInterval = 90
+    /// With no music playing for this long, the idle timer is re-enabled so tvOS can sleep the TV.
+    private static let sleepAfterSilence: TimeInterval = 600
+
     @ObservedObject
     private var player = MyTubeMusicPlayer.shared
 
     @StateObject
     private var palette = MyTubeThumbnailPalette()
+
+    @State
+    private var displayPhase: DisplayPhase = .awake
+    @State
+    private var lastRemoteInput = Date()
+    @State
+    private var lastMusicPlayed = Date()
 
     var body: some View {
         ZStack {
@@ -783,12 +803,33 @@ private struct MyTubeNowPlayingScreen: View {
                     MyTubeMusicProgressBar(clock: player.clock)
                         .frame(maxWidth: 1400)
                         .padding(.horizontal, 60)
-                        .padding(.bottom, geometry.size.height * 0.025)
+
+                    // Reserves its line even with no next song, so the controls above don't jump when the queue ends.
+                    Text(player.nextTrack.map { "Up next: \($0.title)" } ?? "")
+                        .font(.system(size: 24))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: 1400, minHeight: 32)
+                        .padding(.horizontal, 60)
+                        .padding(.top, 12)
+                        .padding(.bottom, geometry.size.height * 0.06)
                 }
                 .frame(width: geometry.size.width, height: geometry.size.height)
             }
             .ignoresSafeArea()
+
+            // Pure black at full opacity turns the OLED pixels off. Only the picture is hidden; the audio keeps playing.
+            Color.black
+                .opacity(displayPhase == .awake ? 0 : displayPhase == .dimmed ? 0.7 : 1)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .animation(.easeInOut(duration: 1), value: displayPhase)
         }
+        .background(
+            MyTubeRemoteActivityMonitor(swallowInput: displayPhase != .awake) {
+                wakeDisplay()
+            }
+        )
         .onAppear {
             // Stops tvOS starting the screensaver while lyrics and the waveform are on screen.
             UIApplication.shared.isIdleTimerDisabled = true
@@ -805,8 +846,49 @@ private struct MyTubeNowPlayingScreen: View {
         .task(id: player.currentTrack?.id) {
             await palette.load(imagePath: player.currentTrack?.imageUrl)
         }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                updateDisplayPhase()
+                updateIdleTimer()
+            }
+        }
+    }
+
+    private func wakeDisplay() {
+        lastRemoteInput = Date()
+        displayPhase = .awake
+    }
+
+    /// Keeps the screen on while music plays. After ten minutes of silence it lets tvOS sleep the display.
+    /// tvOS owns the power state, so the app can only hand it back to the system.
+    private func updateIdleTimer() {
+        if player.isPlaying {
+            lastMusicPlayed = Date()
+        }
+
+        let silence = Date().timeIntervalSince(lastMusicPlayed)
+        UIApplication.shared.isIdleTimerDisabled = silence < Self.sleepAfterSilence
+    }
+
+    private func updateDisplayPhase() {
+        let idle = Date().timeIntervalSince(lastRemoteInput)
+
+        let next: DisplayPhase
+        if idle >= Self.offAfter {
+            next = .off
+        } else if idle >= Self.dimAfter {
+            next = .dimmed
+        } else {
+            next = .awake
+        }
+
+        if next != displayPhase {
+            displayPhase = next
+        }
     }
 }
+
 
 /// Shows the now-playing screen as a full-screen cover above the tab view, the same way the YouTube player is shown.
 private struct MyTubeNowPlayingCoverModifier: ViewModifier {
@@ -861,6 +943,7 @@ private struct MyTubeLyricsPane: View {
         case playPause
         case next
         case radio
+        case addToPlaylist
         case translation
         case regenerate
     }
@@ -870,6 +953,9 @@ private struct MyTubeLyricsPane: View {
 
     @State
     private var controlsIdle = false
+
+    @State
+    private var showsAddToPlaylist = false
 
     @State
     private var controlsWakeToken = 0
@@ -900,6 +986,11 @@ private struct MyTubeLyricsPane: View {
 
             if player.currentTrack != nil {
                 controls(for: readyResult)
+            }
+        }
+        .sheet(isPresented: $showsAddToPlaylist) {
+            if let track = player.currentTrack {
+                MyTubeAddToPlaylistView(trackId: track.id)
             }
         }
         .onChange(of: focusedControl) { _, _ in
@@ -1068,6 +1159,15 @@ private struct MyTubeLyricsPane: View {
                     wakeControls()
                 }
                 .disabled(player.isRadioLoading)
+
+                iconButton(
+                    "text.badge.plus",
+                    label: "Add to playlist",
+                    control: .addToPlaylist
+                ) {
+                    showsAddToPlaylist = true
+                    wakeControls()
+                }
 
                 if hasTranslation {
                     iconButton(
