@@ -116,28 +116,47 @@ class MusicService:
         return [dict(r) for r in cursor.fetchall()]
 
     @classmethod
+    def _query_activity_tracks(cls, cursor, user_id: str) -> List[Dict[str, Any]]:
+        """Videos the user has played or favorited, from any source (Radio and search picks are not in a subscribed playlist)."""
+        cursor.execute(f"""
+            SELECT {_TRACK_COLUMNS}
+            FROM ({_VIDEO_SOURCE}) t
+            JOIN user_music u ON u.track_id = t.track_id AND u.user_id = ?
+            WHERE u.last_played_at IS NOT NULL OR u.favorite = 1
+        """, (user_id,))
+        return [cls._track_dict(r) for r in cursor.fetchall()]
+
+    @staticmethod
+    def _merge_known(library: List[Dict[str, Any]], activity: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Library rows win so the source group is kept; everything else the user played or favorited is added."""
+        known = {t["track_id"]: t for t in activity}
+        known.update({t["track_id"]: t for t in library})
+        return list(known.values())
+
+    @classmethod
     def get_home(cls, user_id: str) -> Dict[str, Any]:
         """Music home: random picks, favorites, recently played, forgotten favorites, and artist/collection shelves."""
         with get_db() as conn:
             cursor = conn.cursor()
             tracks = cls._query_tracks(cursor, user_id)
+            known_tracks = cls._merge_known(tracks, cls._query_activity_tracks(cursor, user_id))
             playlists = cls._list_playlists(cursor, user_id)
             collections = cls._collections(cursor, user_id)
 
         favorites = sorted(
-            (t for t in tracks if t["favorite"]),
+            (t for t in known_tracks if t["favorite"]),
             key=lambda t: t.get("favorited_at") or "",
             reverse=True,
         )
         recently_played = sorted(
-            (t for t in tracks if t["last_played_at"]),
+            (t for t in known_tracks if t["last_played_at"]),
             key=lambda t: t["last_played_at"],
             reverse=True,
         )[:20]
 
         cutoff = datetime.now(timezone.utc) - timedelta(days=FORGOTTEN_AFTER_DAYS)
         forgotten = [
-            t for t in tracks
+            t for t in known_tracks
             if t["play_count"] >= FORGOTTEN_MIN_PLAYS
             and (_parse_iso(t["last_played_at"]) or cutoff) < cutoff
         ]
@@ -220,9 +239,13 @@ class MusicService:
     @classmethod
     def get_favorites(cls, user_id: str) -> List[Dict[str, Any]]:
         with get_db() as conn:
-            return cls._query_tracks(
-                conn.cursor(), user_id, "WHERE u.favorite = 1", (), "u.favorited_at DESC"
-            )
+            cursor = conn.cursor()
+            known = cls._merge_known(cls._query_tracks(cursor, user_id), cls._query_activity_tracks(cursor, user_id))
+        return sorted(
+            (t for t in known if t["favorite"]),
+            key=lambda t: t.get("favorited_at") or "",
+            reverse=True,
+        )
 
     @staticmethod
     def track_exists(track_id: str) -> bool:

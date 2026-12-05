@@ -596,6 +596,19 @@ def test_music_is_limited_to_subscribed_yt_playlists(temp_db, monkeypatch):
     assert [c["name"] for c in home["random_collections"]] == ["Chill"]
     assert [t["track_id"] for t in home["random_tracks"]] == ["m1"]
 
+def test_played_and_favorited_tracks_outside_subscriptions_are_listed(temp_db):
+    _seed_yt_video("x1", YT_ALPHA)
+    headers = _create_user("Cara")
+
+    assert client.post("/api/music/tracks/x1/played", headers=headers).status_code < 400
+    assert client.put("/api/music/tracks/x1/favorite", json={"favorite": True}, headers=headers).status_code < 400
+    home = client.get("/api/music/home", headers=headers).json()
+    assert [t["track_id"] for t in home["recently_played"]] == ["x1"]
+    assert [t["track_id"] for t in home["favorites"]] == ["x1"]
+    favorites = client.get("/api/music/favorites", headers=headers).json()["tracks"]
+    assert [t["track_id"] for t in favorites] == ["x1"]
+    assert [t["track_id"] for t in home["random_tracks"]] == []
+
 def test_adding_playlist_imports_tracks_and_removal_is_per_user(temp_db, monkeypatch):
     from backend.youtube import live
     calls = []

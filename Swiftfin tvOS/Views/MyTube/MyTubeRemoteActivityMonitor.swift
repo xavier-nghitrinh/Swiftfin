@@ -76,7 +76,6 @@ final class MyTubeRemoteActivityRecognizer: UIGestureRecognizer {
     var swallowInput = false {
         didSet {
             cancelsTouchesInView = swallowInput
-            cancelsPressesInView = swallowInput
         }
     }
 
@@ -104,7 +103,7 @@ final class MyTubeRemoteActivityRecognizer: UIGestureRecognizer {
         didReceiveInput()
     }
 
-    override func pressesBegan(_ presses: Set<UIPress>, with event: UIEvent) {
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         super.pressesBegan(presses, with: event)
         didReceiveInput()
     }
@@ -119,12 +118,12 @@ final class MyTubeRemoteActivityRecognizer: UIGestureRecognizer {
         finishSwallowedInput()
     }
 
-    override func pressesEnded(_ presses: Set<UIPress>, with event: UIEvent) {
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         super.pressesEnded(presses, with: event)
         finishSwallowedInput()
     }
 
-    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIEvent) {
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         super.pressesCancelled(presses, with: event)
         finishSwallowedInput()
     }
